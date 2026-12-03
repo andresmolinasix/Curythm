@@ -85,15 +85,21 @@ The tree holds exactly one copy of v4-core and one of OpenZeppelin Contracts. So
 |---|---|
 | `default` | Local development: fuzz 1,000 runs, invariant 256×100 |
 | `ci` | CI (`FOUNDRY_PROFILE=ci`): fuzz 10,000 runs, invariant 512×200 |
+| `diff` | Differential tests in `diff/` (`ffi`), fuzz 512 runs, fixed seed (`FOUNDRY_PROFILE=diff forge test`; on Windows also `PYTHON=python`) |
+| `coverage` | Coverage only: drops the v4-core compilation restrictions so hits map to the right files |
 | `replay` | Historical replay (Lane H): `ffi`, reads `replay/fixtures/`, writes `replay/out/`, runs `test/replay/**` only |
 
 ### CI
 
-`.github/workflows/test.yml` has four jobs:
-- **Build, format, test:** `forge soldeer install`, `forge fmt --check`, `forge build --sizes`, `forge test`.
-- **Coverage:** `forge coverage --ir-minimum`, with a ≥ 90% line gate on `src/`. The gate is skipped while `src/` has no lines.
+`.github/workflows/test.yml` (every push and PR). The first five are the required checks on `main`:
+- **Build, format, test:** `forge soldeer install`, `forge fmt --check`, `forge build --sizes`, `forge test` (profile `ci`).
+- **Differential:** `FOUNDRY_PROFILE=diff forge test` (ffi against `test/reference/*.py`) and `forge fmt --check diff`. Fixed fuzz seed, so the result is deterministic per commit.
+- **Coverage:** `FOUNDRY_PROFILE=coverage forge coverage --ir-minimum`, then the ≥ 90% line gate on `src/` (`.github/scripts/coverage_gate.py`).
+- **Slither:** `--fail-high`.
+- **Gas snapshot:** exact `--check` on `main`; elsewhere a diff that flags hook-callback tests more than 5% more expensive.
 - **forge lint:** report-only (never fails the build). It replaces Aderyn, which is retired upstream.
-- **Slither:** `--fail-high`. Skipped while `src/` has no contracts.
+
+`.github/workflows/nightly.yml` (daily, and on demand with an optional seed; not required): the `ci` suite and the differential suite with a random seed and more runs. The seed is printed in the job summary. Failing cases persist in `cache/fuzz` and `cache/invariant` (kept between nights by `actions/cache`) and are replayed first. Each failure found becomes a named regression test.
 
 ## Layout
 

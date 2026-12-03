@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### CI: fuzz seeds (owner decision 2026-12-03)
+- The required Differential check runs with a fixed fuzz seed (explicit in `[profile.diff.fuzz]`). New non-required `.github/workflows/nightly.yml`: the `ci` and `diff` suites with a random seed (printed; re-runnable on demand) and more runs, with persisted fuzz/invariant failures carried between nights by `actions/cache`. Failure persistence explicit in `foundry.toml`. Every failure found becomes a named regression test (CLAUDE.md). README CI section brought up to date (six jobs, `diff` and `coverage` profiles).
+
 ### B2 GapTrigger
 - B2: `GapTrigger` (`src/GapTrigger.sol`), an `IToxicityTrigger` for the research Step 4 fee-relative deviation: d = −sign(q)·(P_pool − P_ref)/P_ref, x = d − fee, m = k iff x > δ (strict), else 1x. P_pool from the swap's pre-swap `sqrtPriceX96`; P_ref = `oracle.price`; fee = immutable `baseFeePips` (must equal `HookConfig.baseFee`; protocol fee assumed 0). δ in signed pips, no default, bounded [−1_000, 2_000] (owner decision); k ∈ [1.0, 2.0]; both timelock-settable with events. Exact integer comparison, never reverts; worst case 3,711 gas in-cap (budget 4k, cap 8k). Matches the research definition on 280 real Base swaps (fixture) and the Python reference under ffi fuzz; 100% coverage.
 

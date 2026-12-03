@@ -29,11 +29,15 @@ allow_internal_expect_revert = true
 [profile.default.fuzz]
 runs = 1000
 seed = "0x4444"
+# Failure persistence: a failing fuzz case is stored here and replayed first on the next run (local, and in the
+# nightly job through actions/cache). Every case found becomes a named regression test (CLAUDE.md).
+failure_persist_dir = "cache/fuzz"
 
 [profile.default.invariant]
 runs = 256
 depth = 100
 fail_on_revert = false
+failure_persist_dir = "cache/invariant"
 
 [profile.default.fmt]
 line_length = 120
@@ -88,6 +92,10 @@ ffi = true
 
 [profile.diff.fuzz]
 runs = 512
+# Fixed seed for the required Differential check (owner, 2026-12-03): the result is deterministic per commit. The
+# fuzz dictionary also takes constants from the compiled code, so a new contract can change the inputs a seed
+# produces. Random seeds and more runs run nightly (.github/workflows/nightly.yml), which is not a required check.
+seed = "0x4444"
 
 [doc]
 out = "docs/forge"
