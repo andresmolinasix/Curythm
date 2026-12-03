@@ -140,7 +140,134 @@ def cost_table(counts: dict, gas: int, prices: dict, eth_usd: float) -> dict:
     return out
 
 
+# Base snapshot taken by the full run on 2026-12-03 17:21 UTC (block 65,640,449, 1,024 blocks) and the quorum-2 gas
+# median measured then on the test-only model. Used by `day` (no Anvil, no network); provisional until A1/A3.
+SNAPSHOT = {
+    "base_fee_wei_median": 5_002_290,
+    "priority_p50_wei_median": 1_200_000,
+    "priority_p90_wei_median": 15_625_001,
+    "l1_fee_wei_per_push": 47_114_074_186,
+    "taken_at_utc": "2026-12-03 17:21",
+}
+SNAPSHOT_GAS_Q2 = 60_409
+SNAPSHOT_ETH_USD = 1662.01
+A1_BOUND_BPS, A1_BOUND_BPS_PER_S = 150.0, 5.0  # A1 owner decision: maxChangeBps grows 5 bps/s since last accepted
+
+
+def day_report(raw_dir: str, day: str, heartbeat_s: int = 300, deviation_bps: float = 10.0) -> dict:
+    """One streamed day (only that day and a 1 h warm-up are read): pushes by reason, largest gap between consecutive
+    pushes, largest 1 s / 10 s moves of pref, cost/day from the snapshot, and A1's time-scaled bound applied to the
+    push sequence (rejections and how long the oracle would stay on a rejected streak)."""
+    from collections import deque
+
+    import psutil
+
+    bars, start = _bars(raw_dir, day)
+    p = PushPolicy(heartbeat_s=heartbeat_s, deviation_bps=deviation_bps)
+    win: deque = deque(maxlen=11)  # pref of the last 11 seconds → 1 s and 10 s moves
+    mx = {"1s": 0.0, "10s": 0.0}
+    acc_ts = acc_px = None
+    rejected, episodes, open_ep = 0, [], None
+    max_bound_use = 0.0
+
+    def on_obs(o):
+        win.append((o.ts, o.pref))
+        if len(win) >= 2 and win[-1][0] - win[-2][0] == 1:
+            mx["1s"] = max(mx["1s"], abs(win[-1][1] / win[-2][1] - 1) * 1e4)
+        if len(win) == 11 and win[-1][0] - win[0][0] == 10:
+            mx["10s"] = max(mx["10s"], abs(win[-1][1] / win[0][1] - 1) * 1e4)
+
+    def check_bound(o):
+        nonlocal acc_ts, acc_px, rejected, open_ep, max_bound_use
+        if acc_px is None:
+            acc_ts, acc_px = o.ts, o.price
+            return
+        change = abs(o.price - acc_px) * 1e4 / acc_px
+        bound = A1_BOUND_BPS + A1_BOUND_BPS_PER_S * (o.ts - acc_ts)
+        max_bound_use = max(max_bound_use, change / bound)
+        if change > bound:
+            rejected += 1
+            if open_ep is None:
+                open_ep = {"from_ts": o.ts, "rejected": 0, "change_bps": round(change, 1)}
+            open_ep["rejected"] += 1
+        else:
+            if open_ep is not None:
+                open_ep["until_ts"] = o.ts
+                open_ep["seconds"] = o.ts - open_ep["from_ts"]
+                episodes.append(open_ep)
+                open_ep = None
+            acc_ts, acc_px = o.ts, o.price
+
+    # Drive the policy here (same order as replay.run) so the bound sees exactly the pushed sequence.
+    from .reference import ReferenceState
+
+    ref = ReferenceState()
+    n_bars = moves = 0
+    pushes_seen = [0]
+    for b in bars:
+        o = ref.update(b.ts, b.eth_close, b.usdc_close)
+        if o.ts < start:
+            continue
+        n_bars += 1
+        moves += o.is_move
+        on_obs(o)
+        reason = p.reason(o)
+        if reason is None:
+            continue
+        p.record(o, reason)
+        pushes_seen[0] += 1
+        check_bound(o)
+    if open_ep is not None:
+        open_ep["until_ts"] = None
+        episodes.append(open_ep)
+
+    pushes = pushes_seen[0]
+    per_push = {
+        k: (SNAPSHOT_GAS_Q2 * (SNAPSHOT["base_fee_wei_median"] + SNAPSHOT[f"priority_{k}_wei_median"])
+            + SNAPSHOT["l1_fee_wei_per_push"]) / 1e18 * SNAPSHOT_ETH_USD
+        for k in ("p50", "p90")
+    }
+    return {
+        "day": day,
+        "bars": n_bars,
+        "moves_gt_5bps": moves,
+        "policy": {"heartbeat_s": heartbeat_s, "deviation_bps": deviation_bps},
+        "pushes": pushes,
+        "by_reason": dict(p.counts),
+        "max_gap_between_pushes_bps": round(p.max_abs_change_bps, 2),
+        "max_move_1s_bps": round(mx["1s"], 2),
+        "max_move_10s_bps": round(mx["10s"], 2),
+        "cost_usd_per_day": {k: round(pushes * v, 2) for k, v in per_push.items()},
+        "cost_basis": f"{SNAPSHOT_GAS_Q2} gas/push (quorum 2, model, provisional), Base snapshot {SNAPSHOT['taken_at_utc']}, ETH ${SNAPSHOT_ETH_USD}",
+        "a1_bound": {
+            "rule_bps": f"{A1_BOUND_BPS:g} + {A1_BOUND_BPS_PER_S:g}/s since last accepted",
+            "rejected_updates": rejected,
+            "episodes": episodes,
+            "max_change_over_bound": round(max_bound_use, 3),
+        },
+        "peak_working_set_mb": round(psutil.Process().memory_info().peak_wset / 2**20, 1),
+    }
+
+
 def main(argv=None):
+    import sys
+
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["day"]:
+        ap = argparse.ArgumentParser(prog="python -m keepers.oracle_updater.cost day")
+        ap.add_argument("--raw-dir", required=True)
+        ap.add_argument("--day", required=True)
+        ap.add_argument("--out", required=True)
+        a = ap.parse_args(argv[1:])
+        rep = day_report(a.raw_dir, a.day)
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(rep, f, indent=1)
+        print(json.dumps(rep, indent=1))
+        return
+    full(argv)
+
+
+def full(argv=None):
     ap = argparse.ArgumentParser(prog="python -m keepers.oracle_updater.cost")
     ap.add_argument("--raw-dir", required=True)
     ap.add_argument("--days", nargs="+", required=True)
