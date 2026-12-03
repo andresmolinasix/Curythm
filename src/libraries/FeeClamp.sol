@@ -8,8 +8,10 @@ import {WAD} from "../interfaces/CuratedTypes.sol";
 /// @title FeeClamp — the swap fee from the base fee and the trigger multiplier (B4; ARCHITECTURE §5, ICuratedHook)
 /// @notice fee = clamp(⌈baseFee × min(m, maxMultiplierWad) / 1e18⌉, lo, hi), with hi = min(maxFee, MAX_LP_FEE) and
 ///         lo = min(minFee, hi). All fees in pips (1e6 = 100%), multipliers in WAD.
-///         - Rounding: the product is rounded UP to the next whole pip (owner decision: fees are LP income), then
-///           clamped. Exact products are unchanged (3000 × 2.0 = 6000).
+///         - Rounding: the product is rounded UP to the next whole pip only when it has a remainder (owner decision:
+///           fees are LP income), then clamped. Exact products are unchanged: m = 1e18 returns exactly baseFee, and a
+///           product exactly at minFee or maxFee returns that bound (3000 × 2.0 = 6000). Rounding happens before the
+///           clamp, so it can never push a fee past [lo, hi].
 ///         - Always clamped, including m = 1x: the fail-open path can use `fee(baseFee, 1e18, …)`, which returns the
 ///           base fee clamped to [lo, hi] (= the base fee itself for any valid config).
 ///         - Total: never reverts for any input. A multiplier above the cap is capped first, so any 32-byte value the
@@ -50,8 +52,9 @@ library FeeClamp {
     }
 
     /// @notice Config check for the hook's setters (D5): minFee ≤ baseFee ≤ maxFee ≤ MAX_LP_FEE and
-    ///         1e18 ≤ maxMultiplierWad ≤ 2e18 (a cap below 1x would discount every swap; surcharge OFF is a guardian
-    ///         mode, not a cap).
+    ///         1e18 ≤ maxMultiplierWad ≤ 2e18.
+    /// @dev The cap must be ≥ 1x (owner condition): a cap below 1x would discount every swap, including ones no rule
+    ///      flagged. Turning the surcharge off is a guardian mode (SURCHARGE_MODE_OFF), not a cap below 1x.
     function isValidConfig(uint24 baseFee, uint24 minFee, uint24 maxFee, uint256 maxMultiplierWad)
         internal
         pure

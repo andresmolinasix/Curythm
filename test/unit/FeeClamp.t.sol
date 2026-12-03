@@ -90,6 +90,39 @@ contract FeeClampTest is Test {
         assertEq(h.fee(BASE, 0.8999e18, CAP, MIN, MAX), 2700);
     }
 
+    // ================================================================== owner conditions (B4 review)
+
+    /// @notice m = 1e18 returns exactly the base fee: no rounding up without a remainder.
+    function test_oneX_returnsExactlyBaseFee() public view {
+        uint24 maxLp = LPFeeLibrary.MAX_LP_FEE;
+        uint24[6] memory bases = [uint24(0), 1, 500, 3000, 999_999, maxLp];
+        for (uint256 i; i < bases.length; ++i) {
+            assertEq(h.fee(bases[i], WAD, CAP, 0, maxLp), bases[i], "wide config");
+            assertEq(h.fee(bases[i], WAD, CAP, bases[i], bases[i]), bases[i], "min = base = max");
+        }
+        assertEq(h.fee(BASE, WAD, CAP, MIN, MAX), BASE, "default config");
+    }
+
+    /// @notice An exact product equal to a clamp bound returns that bound; rounding never pushes past the clamp.
+    function test_clampBoundaries_exactAndWithRemainder() public view {
+        // product == maxFee (3000 × 2.0 = 6000) → maxFee
+        assertEq(h.fee(BASE, 2e18, 3e18, MIN, MAX), MAX, "product == maxFee");
+        // product == minFee (3000 × 0.9 = 2700) → minFee
+        assertEq(h.fee(BASE, 0.9e18, CAP, MIN, MAX), MIN, "product == minFee");
+        // just below maxFee with a remainder: 5999.9997 → ceil 6000 ≤ maxFee
+        assertEq(h.fee(BASE, 1.9999999e18, CAP, MIN, MAX), MAX, "just below maxFee, ceil lands on maxFee");
+        // just above maxFee with a remainder: 6000.0003 → 6001 → clamped to maxFee
+        assertEq(h.fee(BASE, 2.0000001e18, 3e18, MIN, MAX), MAX, "just above maxFee");
+        // just below minFee with a remainder: 2699.9997 → ceil 2700 = minFee
+        assertEq(h.fee(BASE, 0.8999999e18, CAP, MIN, MAX), MIN, "just below minFee");
+        // just above minFee with a remainder: 2700.0003 → 2701 (inside, not pushed below or past)
+        assertEq(h.fee(BASE, 0.9000001e18, CAP, MIN, MAX), MIN + 1, "just above minFee");
+        // one pip below maxFee with a remainder: 5999.0003 → 6000 = maxFee
+        assertEq(h.fee(BASE, 1.9996667667e18, CAP, MIN, MAX), MAX, "5999.0003 rounds to maxFee, not past it");
+        // exact product one pip below maxFee stays (1000 × 5.999 = 5999): no rounding without a remainder
+        assertEq(h.fee(1000, 5.999e18, 6e18, 0, MAX), 5999, "exact 5999 stays 5999");
+    }
+
     // ================================================================== bounds, MAX_LP_FEE, invalid configs
 
     function test_neverAboveMaxLpFee() public view {
