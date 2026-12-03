@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### T0.2 Interfaces + mocks (pending review; not yet tagged `v1-frozen`)
+- `src/interfaces/`: ICuratedHook, IToxicityTrigger, IPriceOracle, IRiskEngine, IStrategyManager, ICuratedVault (ERC-4626 + FIFO queue), IHedgeReporter, IGuardian, plus ISwapAdapter, ILendingAdapter (off in v1), ICuratedEvents, Roles and CuratedTypes (structs, units, codes).
+- Fail-open wire format: oracle `read()` returns 160 bytes, trigger `multiplier()` returns 32 bytes and RiskEngine `recordSwap()` returns 192 bytes, all full-width types so any payload of the right length decodes without reverting; returnbomb note.
+- `test/mocks/`: a mock per interface; `FailureModes` (revert, empty/short/long return, gas burn) for oracle, trigger and RiskEngine; a working ERC-4626 + queue vault mock.
+- `test/unit/Interfaces.t.sol`: wire-length and decode fuzz tests, fail-open behaviour of every mock mode under a gas cap, vault buffer/queue flow, kill-state direction rules.
+- `design/interface_map.md`, `design/sequences.md`, `design/threat_model.md`.
+
 ### T0.1 follow-ups
 - HookMiner unit tests (`test/unit/HookMiner.t.sol`): mined addresses carry exactly the six v1 flags and none of the other eight (fuzzed over deployer and constructor args); BaseHook rejects addresses with an extra, missing or return-delta flag; miner edge cases.
 - `NoOpV1Hook` and `V1_FLAGS` moved to `test/mocks/NoOpV1Hook.sol` (shared by the smoke and miner tests).
