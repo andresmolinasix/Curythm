@@ -11,7 +11,7 @@ change (approved 2026-12-03, re-tag after the merge): `design/changes/F1.md` (gu
 
 | Role | Holder(s) in production | Held on | Admin of the role |
 |---|---|---|---|
-| `DEFAULT_ADMIN_ROLE` (0x00) | **The TimelockController only** (exactly one holder after S1; the deployer renounces) | every contract | itself (0x00) |
+| `DEFAULT_ADMIN_ROLE` (0x00) | **The `CuratedTimelock` only** (exactly one holder after S1; the deployer renounces) | every contract | itself (0x00) |
 | `GUARDIAN_ROLE` | **The Guardian contract (`IGuardian`) only** on the hook, StrategyManager and vault. On the Guardian contract itself: the guardian multisig | hook, strategy, vault; Guardian | 0x00 |
 | `MONITOR_ROLE` | The off-chain monitor bot (G4) | Guardian | 0x00 |
 | `KEEPER_ROLE` | Range keeper, hedge keeper, regime keeper: **one address each** (owner, 2026-12-03); several allowed (T7) | strategy, vault | 0x00 (see §4 for immediate revocation) |
@@ -187,7 +187,7 @@ bounds and only after its delay.
   making GUARDIAN_ROLE the role admin would also let it grant. Approved (`design/changes/F1.md` §3, R-a, 2026-12-03): `IGuardian.revokeKeeper(keeper, reason)` (GUARDIAN_ROLE on the Guardian only,
   not the monitor) calls `revokeKeeper(keeper)` on the strategy and the vault, which only the Guardian contract
   (GUARDIAN_ROLE) may call and which can only revoke `KEEPER_ROLE`. `getRoleAdmin(KEEPER_ROLE)` stays 0x00.
-  Until E and F3 build it, revocation waits for the timelock delay (F2 sizes it); the stop-gap is the guardian flags
+  Until E and F3 build it, revocation waits for the timelock delay (48 h); the stop-gap is the guardian flags
   (fallback / exit) and the keeper bounds above.
 
 | Path | Revoke KEEPER_ROLE | Grant KEEPER_ROLE |
@@ -223,7 +223,23 @@ Order, in one script (I2, `script/Deploy.s.sol`), aborting before step 6 if any 
    - `getRoleAdmin(r) == 0x00` for every role id (`assertRoleAdminsDefault`);
    - the deployer holds no role.
 
-The timelock's own configuration (min delay, proposers, executors, cancellers) is F2's proposal for the owner. F2
-designs the delay around §3: a monitor-set pause must be clearable quickly by the multisig; only parameter changes and
-multisig-set flags wait for the delay. Holders named here: proposer = the governance multisig; executor = the same
-(or open, F2 decides); canceller = the guardian multisig.
+## 7. Timelock (owner, 2026-12-03; F2, `design/timelock.md`)
+
+| Timelock role | Holder |
+|---|---|
+| `DEFAULT_ADMIN_ROLE` on the timelock | the timelock itself only (`CuratedTimelock` takes no optional admin) |
+| `PROPOSER_ROLE` | the governance multisig (signers and threshold separate from the guardian multisig) |
+| `EXECUTOR_ROLE` | the governance multisig only (execution not open) |
+| `CANCELLER_ROLE` | the governance multisig + the guardian multisig (veto) |
+
+1. **Delay:** `minDelay` 48 h, bounded in code to [48 h, 14 d] (`CuratedTimelock`, constructor and `updateDelay`).
+   With **`maxQueueDelay` ≤ 24 h** (a fixed bound in the vault, lane E5), `minDelay ≥ maxQueueDelay + 24 h` at every
+   allowed setting.
+2. **Guardian veto (T29):** the guardian multisig can cancel any pending operation, including the one that would
+   remove its veto. Liveness only (no funds at risk, withdrawals stay open); recovery is redeployment. It can never
+   schedule or execute (`test_guardianMultisig_canCancel_cannotScheduleOrExecute`).
+3. **No revoke-only oracle-signer path in v1:** signer rotation waits 48 h; the majority quorum (2-of-3) tolerates one
+   bad signer and the guardian flags cover the gap (T2).
+4. Fast paths stay off the timelock (§3, §4): tightening, the multisig's clearing of monitor-set flags and its keeper
+   revocation go through the Guardian contract; only parameter changes, multisig-set flags, leaving exit and role
+   changes wait for the delay.
