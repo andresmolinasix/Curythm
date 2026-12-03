@@ -72,21 +72,26 @@ library LPMath {
         if (priceLower == 0 || priceLower >= priceUpper) revert LPMath__InvalidRange(priceLower, priceUpper);
     }
 
-    /// @dev L·(1/√a − 1/√b) for prices a < b (WAD): ETH held by L between a and b. `up`: √a down, √b up, divisions
-    ///      up (≥ exact). Down: √a up, √b down, divisions down (≤ exact; 0 if the rounded roots meet).
+    /// @dev L·(1/√a − 1/√b) for prices a < b (WAD): ETH held by L between a and b, written without cancellation as
+    ///      L·(b − a) / (√a·√b·(√a + √b)): (b − a) is exact and the roots only appear in products and sums.
+    ///      x_wad = L·(b − a)·1e36 / (sa·sb·(sa + sb)) with sa, sb the WAD roots (≥ 1e9).
+    ///      Down (amounts): roots rounded up, divisions down ⇒ x ≤ exact, short by < x·3/sa + 3 wei.
+    ///      Up (Δ, strip weights): roots rounded down, divisions up ⇒ x ≥ exact, over by < x·3/sa + 3 wei.
+    ///      (Each root is off by < 1 unit: relative < 1/sa + 1/sb + 1/(sa + sb) ≤ 3/sa; the three divisions add < 1,
+    ///      < 1 and ≤ 1 wei.) For P ≥ 1 USDC/ETH (sa ≥ 1e18) that is < 3e-18 relative.
     function _ethBetween(uint256 liquidity, uint256 a, uint256 b, bool up) private pure returns (uint256) {
         uint256 sa = _sqrt(a, !up);
-        uint256 sb = _sqrt(b, up);
-        if (sb <= sa) return 0;
-        return _mulDiv(_mulDiv(liquidity, sb - sa, sa, up), WAD, sb, up);
+        uint256 sb = _sqrt(b, !up);
+        uint256 t = _mulDiv(liquidity, (b - a) * WAD, sa, up);
+        t = _mulDiv(t, WAD, sb, up);
+        return _mulDiv(t, 1, sa + sb, up);
     }
 
-    /// @dev L·(√b − √a) for prices a < b (WAD): USDC held by L between a and b, rounded as `up` says.
+    /// @dev L·(√b − √a) for prices a < b (WAD): USDC held by L between a and b, written without cancellation as
+    ///      L·(b − a) / (√a + √b); y_wad = L·(b − a) / (sa + sb). Down: roots up, division down ⇒ y ≤ exact, short by
+    ///      < y/sa + 1 wei. Up: roots down, division up ⇒ y ≥ exact, over by < y/sa + 1 wei.
     function _usdcBetween(uint256 liquidity, uint256 a, uint256 b, bool up) private pure returns (uint256) {
-        uint256 sa = _sqrt(a, !up);
-        uint256 sb = _sqrt(b, up);
-        if (sb <= sa) return 0;
-        return _mulDiv(liquidity, sb - sa, WAD, up);
+        return _mulDiv(liquidity, b - a, _sqrt(a, !up) + _sqrt(b, !up), up);
     }
 
     /// @dev |Γ| = L / (2·P·√P) in WAD, rounded up (P and √P are the caller's, already rounded down or exact).

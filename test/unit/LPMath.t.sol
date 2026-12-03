@@ -140,6 +140,36 @@ contract LPMathTest is Test {
         assertLe(dr - a0, 1);
     }
 
+    // ------------------------------------------------------------------------------------------- regressions
+
+    /// @dev Lane B's diff-profile counterexample (testFuzz_rounding_wadLayer args [14, 1e30, 3e21, 1e21]): L ≈ 1e12,
+    ///      P 1e7 wei above Pa. The old y = L·(√P − √Pa) cancelled two WAD roots: 158270999999999841 vs exact
+    ///      158272155005310631 (short by 1.155e12). Now y = L·(P − Pa)/(√P + √Pa). Exact values: Python Decimal,
+    ///      100 digits. Bounds from the NatSpec of _ethBetween / _usdcBetween.
+    function test_regression_amounts_largeLiquidityNearLowerBound() public pure {
+        uint256 l = 999999999999999000000000000015;
+        uint256 pa = 999999999999989989990;
+        uint256 pb = 10999999999999889889890;
+        uint256 p = 1000000000000000000000;
+        uint256 xFloor = 22088150709227800356520202129;
+        uint256 yFloor = 158272155005310631;
+        uint256 deltaCeil = 22088150709227800356520202130;
+        uint256 valueFloor = 22088150709227958628675207440479;
+        uint256 sp = LPMath.sqrtWad(p); // ≈ 3.16e19
+
+        (uint256 x, uint256 y) = LPMath.amounts(l, p, pa, pb);
+        assertLe(y, yFloor, "y rounds down");
+        assertLe(yFloor - y, yFloor / sp + 1, "y short by < y/sa + 1 wei");
+        assertLe(x, xFloor, "x rounds down");
+        assertLe(xFloor - x, xFloor * 3 / sp + 3, "x short by < x*3/sa + 3 wei");
+        uint256 d = LPMath.delta(l, p, pa, pb);
+        assertGe(d, deltaCeil, "delta rounds up");
+        assertLe(d - deltaCeil, deltaCeil * 3 / sp + 3);
+        uint256 v = LPMath.value(l, p, pa, pb);
+        assertLe(v, valueFloor, "value rounds down");
+        assertApproxEqRel(v, valueFloor, 1e3, "value within 1e-15");
+    }
+
     // ---------------------------------------------------------------------------------------------- reverts
 
     function test_revert_invalidRange() public {
