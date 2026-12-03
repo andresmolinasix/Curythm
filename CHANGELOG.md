@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### A1 PriceOracle
+- **A1 PriceOracle** (`src/PriceOracle.sol`): N-of-M EIP-712 signed push oracle implementing `IPriceOracle`.
+  - Typed data per `design/changes/G1-oracle-typed-data.md`: domain `CuratedPriceOracle` / `1`, narrow types, every value range-checked before hashing.
+  - Signatures: strictly ascending by signer, so no duplicates.
+  - Quorum: a majority (`M/2 < quorum ≤ M`), enforced on `setQuorum`, grant, revoke and renounce.
+  - Timestamps: strictly increasing; at most `maxFutureDrift` (1 s) ahead and at most `maxUpdateAge` (60 s, new) behind `block.timestamp`.
+  - lastMove rules: `timestamp == 0 ⇔ direction == 0 ⇔ sizeBps == 0`; not after the update; never earlier than the stored one; a carried lastMove must equal the stored one field for field.
+  - `sqrtPriceX96` (pool orientation) must match `price` within 1 bp.
+  - Change bound with time-scaled recovery: allowed = `maxChangeBps` (150) + `recoveryRateBps` (5 bps/s) × Δt. A 30% crash is admitted 570 s after the last accepted update.
+  - State packed in 2 slots. `read()` always returns 192 bytes and costs 5,386 gas in-cap cold (budget 6k).
+  - New implementation-level items:
+    - error `PriceOracle__UpdateTooOld`;
+    - events `MaxUpdateAgeSet` and `RecoveryRateBpsSet`;
+    - setters `setMaxUpdateAge` [10, 300] and `setRecoveryRateBps` [1, 100];
+    - views `allowedChangeBps`, `sqrtPriceMatches` and `signerCount`.
+- Tests:
+  - `test/unit/PriceOracle.t.sol` (79);
+  - `test/fuzz/PriceOracle.fuzz.t.sol` (12);
+  - `test/invariant/PriceOracle.invariant.t.sol` (3 invariants and an `afterInvariant` exercise check);
+  - `test/gas/PriceOracleGas.t.sol` (`CallOutGasBase` instance plus `update()` gas by N);
+  - `test/unit/PriceOracleSignedVectors.t.sol` (G1 Python vectors, skipped until the fixture lands);
+  - helpers in `test/unit/PriceOracleTestBase.sol`.
+
 ### Hook initialization (owner decision 2026-12-03)
 - `beforeInitialize` is admin-only and checks the whole PoolKey against constructor immutables (native ETH, USDC, dynamic fee, 60, this); one pool only. Deploy order: deploy → initialize → bind RiskEngine → assert → renounce. E1 rejects the first liquidity add at an off price. After the handover the timelock may initialize a still-unbound hook (recovery); after binding nobody can. No deployment (testnet included) until D5's setter bounds are merged. New threat T25 (init front-run). ARCHITECTURE §4 `afterInitialize` aligned with the frozen interface. BACKLOG D1, E1, I2; sequence S1.
 
