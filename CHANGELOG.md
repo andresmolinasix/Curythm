@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### G1 — oracle updater (keepers/oracle_updater)
+- **G1 oracle updater** (`keepers/oracle_updater/`, Python). It is now the single definition of the reference
+  (ETHUSDT ÷ 60 s median USDCUSDT) and of lastMove (> 5 bps 1 s ETHUSDT move, `sizeBps = ceil(|r| bps)` clamped to 65,535 with the true direction and an alert,
+  `design/lastmove_spec.md` §5), in
+  streaming and vectorised forms; H1 imports it.
+  - Contents: Binance file sources behind a `BarSource` interface; exact 1e18 price and `sqrtPriceX96`; EIP-712
+    signing by N keys; the push policy (signal + deviation 10 bps + 300 s heartbeat; no 1 s pushes); a replay driver
+    (JSONL and/or an Anvil submitter that signs `oracle.hashUpdate`); a cost tool.
+  - Tests: reproduces research c1 bit-for-bit on both fixture days and on the committed CI hour.
+  - Design note `design/changes/G1-oracle-typed-data.md` (accepted): §3 records the owner's push-rule and staleness
+    decisions.
+
+---
+
+## Task report
+
 ### A2 — lastMove spec (off-chain)
 - **A2 lastMove spec** (`design/lastmove_spec.md`): the normative off-chain definition of the oracle's `lastMove`.
   - Rule: the latest second whose ETHUSDT 1 s log return exceeds MOVE_BPS (strict). `direction = sign(r)`,

@@ -187,3 +187,43 @@ jobs:
             exit 0
           fi
           slither . --filter-paths "dependencies|test|script" --fail-high
+
+  keepers:
+    name: Keepers (pytest)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      # Artifacts for the Anvil tests (keepers/tests/test_anvil.py skips without anvil or out/).
+      - name: Build
+        run: forge build
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # Always runs (so it can be a required check); skips internally until a Python test folder exists.
+      - name: Run pytest (keepers/, replay/)
+        run: |
+          dirs=""
+          for d in keepers replay; do
+            if [ -d "$d/tests" ]; then
+              dirs="$dirs $d/tests"
+              if [ -f "$d/requirements.txt" ]; then pip install -r "$d/requirements.txt"; fi
+            fi
+          done
+          if [ -z "$dirs" ]; then
+            echo "No Python test folders yet; pytest skipped."
+            exit 0
+          fi
+          python -m pytest $dirs -q -rs
