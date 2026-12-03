@@ -72,41 +72,54 @@ Instead, check consistency off-chain:
 - **In replay:** G1 tests compare every pushed `lastMove` with the research series.
 - **In the monitor (G4):** recompute `lastMove` from Binance data and alert on disagreement.
 
-## 3. Push rule (owner decision 2026-12-03) and what it conflicts with
+## 3. Push rule and staleness: owner decisions 2026-12-03 (ARCHITECTURE v1.5 §5, §6, §9, §12)
 
-New rule: **push only when the backtested signal fires**, i.e. on a new > 5 bps 1 s ETHUSDT move, **plus a heartbeat
-every 5–10 min**; no 1 s pushes. Implemented in `keepers/oracle_updater/policy.py`. The default heartbeat is 300 s,
-and the optional `keep_fresh_s` variant is described below.
+**Push rule** (`keepers/oracle_updater/policy.py`). No 1 s pushes. The updater pushes on these events, in this
+priority order:
 
-Measured on the two fixture days (methods and numbers in `keepers/README.md` §"Push rule: cost on the fixture days"):
+| Reason | When | What changes on-chain |
+|---|---|---|
+| `first` | nothing pushed yet | everything |
+| `signal` | a new > moveBps (5 bps) 1 s ETHUSDT move, pushed in the same second | price, `sqrtPriceX96`, `lastMove` |
+| `deviation` | \|p − last pushed price\| > 10 bps (configurable) | price, `sqrtPriceX96`; `lastMove` carried unchanged |
+| `fresh` | optional, **off by default**: every second while `lastMove` is younger than W | price, `sqrtPriceX96` |
+| `heartbeat` | 300 s since the last push (owner range 5–10 min) | price, `sqrtPriceX96` |
 
-| Day (rule) | > 5 bps moves | Pushes, hb 300 s | Pushes, hb 600 s | Pushes, + keep-fresh 12 s, hb 300 s | Every second |
-|---|---:|---:|---:|---:|---:|
-| 2026-11-21 (highest vol of 90 d) | 1,551 | 1,715 | 1,613 | 9,599 | 86,400 |
-| 2026-09-22 (median vol) | 174 | 397 | 262 | 2,239 | 86,400 |
+**Decisions.**
+1. **Option (b).** The trigger uses `lastMove` whenever `block.timestamp − lastMove.timestamp ≤ W`, whatever the price's
+   age. The signal must still land within the second, which the `signal` push guarantees.
+2. **Price staleness** `maxOracleAge` = **360 s** (300 s heartbeat + 60 s slack); older → base fee. `oracleAlertAge` =
+   **330 s**, between the heartbeat and the hard limit, so a normal heartbeat delay doesn't alert.
+3. **NAV staleness** = 360 s (= `maxOracleAge`). Deposits and withdrawals are rejected when the oracle is older.
+4. **Haircut** h = the deviation band (10 bps). Deposits are priced at NAV·(1 + h); withdrawals and queued
+   redemptions at NAV·(1 − h). The difference stays in the vault, so a price that is stale but within the band can't
+   be arbitraged against the vault.
+5. **`maxChangeBps` = 150** against the last stored price.
 
-Gas per push is about 60k at quorum 2 (model contract). Cost per day on Base at quorum 2 (snapshot 2026-12-03,
-p50 / p90 priority fee): $1.20 / $3.69 on the high day and $0.28 / $0.85 on the median day for signal + 300 s
-heartbeat. Pushing every second costs $60.57 / $185.70.
+**`maxChangeBps` must not freeze the oracle after a real crash.** If the market moves more than the bound between two
+accepted updates, every honest update after that is rejected. The price then goes stale (base fee, NAV frozen) until
+governance acts. Recovery is A1's to implement. Two candidates:
+- (i) **Time-scaled bound:** `maxChangeBps(Δt)` grows with the time since the last stored update.
+- (ii) **Full-quorum override:** an update signed by all M signers bypasses the bound.
 
-This rule conflicts with these documents (the integrator owns them; G1 does not change them):
+(i) needs no extra signer coordination. (ii) makes no assumption about how fast markets move, but needs all M signers
+online during the stress event.
 
-1. **ARCHITECTURE §6**: "Freshness ≤ 1 s … pushed every second" and "≈ 86,400 updates/day".
-2. **`maxOracleAge` = 2 s hard (§12) and the hook's stale → base fee (§5, D3).** With signal-only pushes, the oracle is
-   older than 2 s for most of every 12 s window W after a move, so the hook charges the base fee and the surcharge
-   applies only within about 2 s of each move. Research: oracle 2 s late keeps $6.24 of the $8.55 per $10K/day, and
-   the edge decays with lateness. Options:
-   - (a) keep the 2 s rule and push every second while a move is within W (`keep_fresh_s = 12`; its push count is in the table);
-   - (b) let the trigger use `lastMove` whenever `block.timestamp − lastMove.timestamp ≤ W`, and judge price staleness
-     against the heartbeat (`maxOracleAge` ≈ heartbeat + slack);
-   - (c) accept the loss.
+**Data** (fixture days, `keepers/oracle_updater/cost.py`):
+- Before the deviation push, with signal + heartbeat 300 s, the largest |Δprice| between consecutive pushes was
+  61.8 bps on the high day (2026-11-21) and 53.8 bps on the median day (2026-09-22).
+- With the deviation push, the gap between consecutive pushes is bounded by 10 bps plus one second's move.
+  `keepers/tests/test_ci_fixture.py::test_deviation_bounds_gap_between_pushes` checks this on the CI hour.
+- So under normal operation, 150 bps is only reached after a 1 s jump of about 140 bps, or after an outage.
+- For (i), the largest |Δprice| over horizons of 1 s – 1 h on both days is in `keepers/README.md` once re-measured.
+  The re-measurement with the deviation push was interrupted (machine low on memory) and is pending.
 
-   (b) is an interface-level change in D3/B1 semantics and needs an owner decision.
-3. **NAV and deposit/withdraw guards (§9; threat T1: `StrategyManager__OracleStale`).** Deposits and withdrawals revert
-   while the oracle is stale. A 5–10 min heartbeat makes the oracle stale most of the time, unless the staleness bound for
-   NAV becomes the heartbeat. The pool-vs-oracle deviation guard then compares against a price up to 10 min old.
-4. **`maxChangeBps`** (bound against the previous *stored* price). Between heartbeats the price moves further than in 1 s.
-   The README reports the largest |Δprice| between consecutive pushes on each fixture day, so the bound can be set
-   without rejecting honest heartbeats: 61.8 bps on the high day, so `maxChangeBps` ≥ 150 bps is suggested.
-5. **Threat T3 (ordering race).** Fewer pushes make each push the only fresh one, so ordering it before swaps in the same
-   block matters more (priority fee; see the per-push cost at a higher priority fee in the README).
+**Cost.** Measured before the deviation push (quorum 2, ~60.4k gas/push on the test-only model; Base snapshot
+2026-12-03; ETH $1,662). With signal + heartbeat 300 s, the high day was 1,715 pushes ($1.20/day at p50 priority,
+$3.69 at p90) and the median day 397 pushes ($0.28 / $0.85). Pushing every second costs $60.57 / $185.70 per day.
+Counts and cost with the deviation push: pending re-measurement (see above). They go in `keepers/README.md` and
+`changes/G1.md`.
+
+**Superseded:** the original conflicts listed here (1 s freshness, 2 s `maxOracleAge`, NAV staleness, `maxChangeBps`,
+T3 ordering) are resolved by the decisions above. T3 still applies to the `signal` push: it should land before swaps in
+the same block (priority fee; several relayers at I2).
