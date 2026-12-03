@@ -1,0 +1,82 @@
+name: Nightly fuzz
+
+# Not a required check. Random seeds and more runs for the fuzz, invariant and differential suites. The required
+# checks use the fixed seed in foundry.toml. Every failure found here becomes a named regression test (CLAUDE.md);
+# the failing seed is printed and the persisted failures are kept in the cache, so the next night replays them first.
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC daily
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Fuzz seed (hex). Empty = random"
+        required: false
+        default: ""
+
+env:
+  FOUNDRY_VERSION: v1.10.1
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Nightly fuzz (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: tests
+            profile: ci
+            fuzz_runs: 50000
+            invariant_runs: 1024
+          - suite: differential
+            profile: diff
+            fuzz_runs: 5000
+            invariant_runs: 256
+    env:
+      FOUNDRY_PROFILE: ${{ matrix.profile }}
+      FOUNDRY_FUZZ_RUNS: ${{ matrix.fuzz_runs }}
+      FOUNDRY_INVARIANT_RUNS: ${{ matrix.invariant_runs }}
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      - name: Restore persisted fuzz failures
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            cache/fuzz
+            cache/invariant
+          key: fuzz-failures-${{ matrix.suite }}-${{ github.run_id }}
+          restore-keys: fuzz-failures-${{ matrix.suite }}-
+
+      - name: Pick seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          if [ -n "$INPUT_SEED" ]; then seed="$INPUT_SEED"; else seed="0x$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; fi
+          echo "FOUNDRY_FUZZ_SEED=$seed" >> "$GITHUB_ENV"
+          echo "Fuzz seed: $seed (rerun: workflow_dispatch with this seed, or FOUNDRY_FUZZ_SEED=$seed locally)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fuzz
+        run: forge test -vvv
+
+      - name: Save persisted fuzz failures
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            cache/fuzz
+            cache/invariant
+          key: fuzz-failures-${{ matrix.suite }}-${{ github.run_id }}
