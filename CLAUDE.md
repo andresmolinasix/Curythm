@@ -8,6 +8,7 @@
 
 - Requirements: ARCHITECTURE.md, BACKLOG.md (your task's row, deliverables, acceptance criteria and prompt), design/. Interfaces in `src/interfaces/` are **frozen** (`v1-frozen`).
 - Work only in your worktree folder and on your lane branch. Never edit another lane's files.
+- **Never** `git commit -a`, `git add -A` or `git add .`: always stage explicit paths (`git add <file> …`) after checking `git status`. Worktrees can hold uncommitted edits that aren't yours.
 - **Never edit** the integrator-owned files: `ARCHITECTURE.md`, `BACKLOG.md`, `CHANGELOG.md`, `README.md`, `foundry.toml`, `.github/workflows/*` and `src/interfaces/`.
   Write your changelog line(s) to `changes/<task-id>.md` instead (e.g. `changes/C1.md`). If you need a config, CI or README change (new profile, job, permission, command), describe it under "Questions / blockers" in your report; the integrator makes it.
 - Need an interface change? **Stop.** Write `design/changes/<task-id>.md` (what, why, which callers are affected, alternatives) and report it as a blocker.
@@ -26,7 +27,7 @@ Worktree setup (fresh folder): run `forge soldeer install` once. `research/` is 
 
 The session in the main repo folder is the integrator. It is the only session that edits the owned files (ARCHITECTURE.md, BACKLOG.md, CHANGELOG.md, README.md, foundry.toml, .github/workflows/*, src/interfaces/ with an approved design/changes note) and `.gas-snapshot`. `main` is protected (PR + five green checks, no force push), so **every change reaches `main` through a pull request**, including the integrator's own. The "Differential" check exists once C1 is merged; add it to the required checks then.
 
-Merge order: C → B → A → F → D → E → G/H (a later lane may wait for earlier ones). For each lane task:
+Merge order (Solidity lanes): C → B → A → F → D → E (a later lane may wait for earlier ones). The off-chain lanes G and H are outside this order: each merges as soon as it is accepted, G before H when both are ready. For each lane task:
 
 1. **Scope check:** only the lane's files; no integrator-owned file touched (config/CI/README requests come through the report); `src/interfaces/` unchanged unless `design/changes/<task-id>.md` is approved; no `.gas-snapshot`; assembly only in allowlisted files; ffi tests only in `diff/`. Decide on any coverage false negatives listed in the PR.
 2. **Rebase** the lane branch on `main` (in its worktree, while the lane session is idle): `git -C ../UHI-11-<lane> fetch origin && git -C ../UHI-11-<lane> rebase origin/main`.
