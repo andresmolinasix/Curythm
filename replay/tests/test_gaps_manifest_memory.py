@@ -8,7 +8,8 @@ from hypothesis import strategies as st
 
 from replay.exporter import manifest as mf
 from replay.exporter.gaps import BUCKETS, GapCounter, bucket
-from replay.exporter.memory import DayMemory
+from replay.exporter import memory as memmod
+from replay.exporter.memory import DayMemory, vm_hwm_bytes
 
 
 def test_buckets():
@@ -97,3 +98,31 @@ def test_memory_sampling():
     assert r["py_peak_bytes"] >= 2_000_000
     assert r["process_peak_rss_bytes"] >= r["rss_peak_bytes"] > 0
     assert set(r) == {"arrow_peak_bytes", "process_peak_rss_bytes", "py_peak_bytes", "rss_peak_bytes"}
+
+
+def test_regression_rssPeakBelowSample_linux_20261203(monkeypatch):
+    # CI (Linux): a /proc/self/statm sample (294,010,880) exceeded ru_maxrss (293,851,136). The process peak must
+    # never be below the sampled RSS.
+    readings = iter([(1_000, 900), (294_010_880, 293_851_136), (294_010_880, 293_851_136), (294_010_880, 293_851_136)])
+    monkeypatch.setattr(memmod, "_rss", lambda: next(readings))
+    m = DayMemory(trace_python=False)
+    m.start()
+    m.sample()
+    r = m.finish()
+    assert r["rss_peak_bytes"] == 294_010_880
+    assert r["process_peak_rss_bytes"] == 294_010_880 >= r["rss_peak_bytes"]
+    assert r["py_peak_bytes"] is None
+
+
+def test_os_peak_kept_when_above_samples(monkeypatch):
+    monkeypatch.setattr(memmod, "_rss", lambda: (100, 5_000))
+    m = DayMemory(trace_python=False)
+    m.start()
+    assert m.finish()["process_peak_rss_bytes"] == 5_000
+
+
+def test_vm_hwm_parsing():
+    nl, tab = chr(10), chr(9)
+    lines = ["Name:" + tab + "python", "VmPeak:" + tab + "  400000 kB", "VmHWM:" + tab + "  287120 kB", "VmRSS:" + tab + "  280000 kB"]
+    assert vm_hwm_bytes(nl.join(lines) + nl) == 287_120 * 1024
+    assert vm_hwm_bytes(lines[0] + nl) is None
