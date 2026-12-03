@@ -221,6 +221,7 @@ The position must stay where trades happen. A band that the price has left earns
 | ERC-7575 (ETH entry, multi-asset) | Users want to deposit ETH directly |
 | ERC-6909 internal claims in the PoolManager | Re-centring gas becomes a noticeable share of P&L |
 | In-kind (ETH + USDC) redemption | Large holders prefer avoiding swap costs |
+| Revoke-only oracle-signer path (guardian multisig, quorum-safe) | The 48 h signer rotation proves too slow in an incident or the I-phase review (owner, F2: not in v1) |
  
 ---
  
@@ -269,7 +270,8 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 | θ_pull | 0.5 | fallback only | Timelock |
 | fallback active | false | via kill criteria / guardian | Guardian, Timelock |
 | reduced multiplier | 1.5× | < normal cap | Timelock |
-| maxQueueDelay | 24 h | 1 h–7 d | Timelock |
+| maxQueueDelay | 24 h | 1 h–24 h (owner, F2 2026-12-03: with the 48 h timelock floor, a queued LP can always exit before a change lands) | Timelock |
+| timelock minDelay | 48 h | [48 h, 14 d], enforced in code (`CuratedTimelock`: constructor and `updateDelay`) | Timelock (its own delayed op) |
 | max margin transfer | TBD (pilot) | per call | Timelock |
 | **Swap-path gas targets** | call-outs (oracle + trigger + RiskEngine) spend **≤ 60k** per swap; integrator margin **≤ 120k**; `recordSwap` **≤ 40k** (packed storage, no loops) | asserted by `test/gas/CallOutGas.t.sol` (`test_gas_beforeSwap_*`, `test_gas_afterSwap_*`); budget in `test/utils/GasBudget.sol` | Owner (raising a target needs a design note) |
 | oracleGas / triggerGas / riskGas | ≈ 2× measured in-cap cost (set in D5, confirmed in I5). Budget: 6k / 5.5k / 36.5k measured → caps 12k / 11k / 73k (owner, 2026-12-03: 1.5k moved from RiskEngine to the trigger for `CompositeTrigger`). Oracle cap = 2× the measured worst case: A3 measured 5,386 → ≈ 10.8k, set in D4/D5 with the other caps (owner, 2026-12-03) | Σ caps ≤ 96k, because margin = (Σ caps × 64/63 + 15k) × (64/63)⁴ ≤ 120k (≈ 119.8k at the budget caps) | Timelock |
