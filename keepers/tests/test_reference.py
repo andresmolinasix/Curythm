@@ -86,11 +86,11 @@ def test_move_strict_threshold_direction_and_size():
     o = r.update(2, "1000.50", "1")  # ln(1.0005) = 4.9988 bps < 5: no move
     assert not o.is_move and o.last_move.timestamp == 0
     o = r.update(3, "1001.10", "1")  # +5.997 bps
-    assert o.is_move and o.last_move == LastMove(3, 1, 5)
+    assert o.is_move and o.last_move == LastMove(3, 1, 6)
     o = r.update(4, "1001.10", "1")
-    assert not o.is_move and o.last_move == LastMove(3, 1, 5)  # carried
+    assert not o.is_move and o.last_move == LastMove(3, 1, 6)  # carried
     o = r.update(5, "990.00", "1")  # −111.5 bps
-    assert o.last_move == LastMove(5, -1, 111)
+    assert o.last_move == LastMove(5, -1, 112)  # ceil
 
 
 def test_threshold_is_strict_at_equality():
@@ -134,6 +134,17 @@ def test_streaming_equals_vectorised(s):
     np.testing.assert_array_equal(df.last_move_size_bps.values, [o.last_move.size_bps for o in obs])
     for o in obs:  # the exact integer price agrees with the float reference
         assert abs(o.price / 1e18 - o.pref) <= 1e-12 * o.pref
+
+
+@given(st.integers(-2_000, 2_000).filter(lambda x: x != 0))
+def test_size_bps_ceil_matches_strict_threshold(step):
+    """ceil(|r| bps) > 5 ⇔ |r| > 5 bps, so an on-chain `sizeBps > moveBps` agrees with the off-chain move rule."""
+    r = ReferenceState(move_threshold=0.0)  # record every nonzero return to inspect sizeBps
+    r.update(1, "1000.00", "1")
+    o = r.update(2, fmt8(100_000_000_000 + step * 10**5), "1")
+    size = abs(math.log(o.eth / 1000.0)) * 1e4
+    assert o.last_move.size_bps == math.ceil(size)
+    assert (o.last_move.size_bps > 5) == (size > 5)
 
 
 def test_threshold_constant_matches_research():

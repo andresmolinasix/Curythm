@@ -11,7 +11,8 @@ Rule (research ``curated/c1_reference.py``, approved in proposal 001):
 * ``pref(ts) = ETHUSDT_close(ts) / U(ts)``: USDC per ETH.
 * A "move" is a second whose ETHUSDT 1 s log return ``r = ln(close_ts / close_prev)`` satisfies ``|r| > MOVE_BPS``
   (5 bps, strict). ``lastMove`` is the latest move: ``timestamp = ts``, ``direction = sign(r)`` (+1 = ETH up in USD
-  terms), ``sizeBps = floor(|r| * 1e4)``. The move is measured on ETHUSDT, not on ``pref``.
+  terms), ``sizeBps = ceil(|r| * 1e4)`` (so that ``sizeBps > m`` ⇔ ``|r| > m`` bps for a
+  whole-number ``m``; review checklist §2). The move is measured on ETHUSDT, not on ``pref``.
 
 On-chain encoding (``IPriceOracle``; pool token0 = ETH 18 dec, token1 = USDC 6 dec):
 
@@ -74,7 +75,7 @@ def price_from_sqrt(sqrt_x96: int) -> int:
 class LastMove:
     timestamp: int = 0  # ts of the move second; 0 = none recorded
     direction: int = 0  # +1 up, -1 down, 0 none
-    size_bps: int = 0  # floor(|r| × 1e4)
+    size_bps: int = 0  # ceil(|r| × 1e4)
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ class ReferenceState:
             r = math.log(eth / self._prev_eth)
             if abs(r) > self.move_threshold:
                 is_move = True
-                self.last_move = LastMove(ts, 1 if r > 0 else -1, int(math.floor(abs(r) * 1e4)))
+                self.last_move = LastMove(ts, 1 if r > 0 else -1, int(math.ceil(abs(r) * 1e4)))
         self._prev_ts, self._prev_eth = ts, eth
 
         price = price_wad(eth_e8, num, den)
@@ -174,6 +175,6 @@ def reference_frame(ts, eth, usdc, window: int = WINDOW, move_threshold: float =
             "pref": eth / u,
             "last_move_ts": np.where(has, ts[j], -1),
             "last_move_sign": np.where(has, np.sign(r[j]), 0).astype("int8"),
-            "last_move_size_bps": np.where(has, np.floor(np.abs(r[j]) * 1e4), 0).astype("int64"),
+            "last_move_size_bps": np.where(has, np.ceil(np.abs(r[j]) * 1e4), 0).astype("int64"),
         }
     )
