@@ -113,6 +113,7 @@ research/            research inputs (local only, git-ignored)
 forge fmt                                   # format
 FOUNDRY_PROFILE=coverage forge coverage --ir-minimum --no-match-test "^test_gas"   # coverage profile; gas tests excluded
 FOUNDRY_PROFILE=ci forge test               # CI-depth fuzzing
+FOUNDRY_PROFILE=diff forge test             # differential fuzz vs test/reference/*.py via ffi (PYTHON=python3 by default)
 anvil --hardfork osaka                      # local chain matching evm_version
 python -m slither . --filter-paths "dependencies|test|script"
 ```
