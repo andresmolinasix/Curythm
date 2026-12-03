@@ -234,3 +234,15 @@ uint8 constant REQUEST_CLAIMED = 3;
 uint8 constant SURCHARGE_MODE_NORMAL = 0; // trigger multiplier up to HookConfig.maxMultiplierWad (k = 2.0)
 uint8 constant SURCHARGE_MODE_REDUCED = 1; // kept share of flagged volume < 75% for 2 weeks → k capped at 1.5
 uint8 constant SURCHARGE_MODE_OFF = 2; // kept share < 50% → surcharge off (base fee for every swap)
+
+// Guardian flag ids for IGuardian.setBy (design/changes/F1.md).
+uint8 constant GUARDIAN_FLAG_SURCHARGE_REDUCED = 1; // the NORMAL → REDUCED step
+uint8 constant GUARDIAN_FLAG_SURCHARGE_OFF = 2; // the REDUCED → OFF step
+uint8 constant GUARDIAN_FLAG_FALLBACK = 3;
+uint8 constant GUARDIAN_FLAG_DEPOSITS = 4;
+uint8 constant GUARDIAN_FLAG_EXIT = 5; // always SET_BY_MULTISIG or SET_BY_NONE (only GUARDIAN_ROLE enters exit)
+
+// Provenance values returned by IGuardian.setBy.
+uint8 constant SET_BY_NONE = 0;
+uint8 constant SET_BY_MONITOR = 1;
+uint8 constant SET_BY_MULTISIG = 2; // a GUARDIAN_ROLE holder on the Guardian (a caller with both roles counts as this)

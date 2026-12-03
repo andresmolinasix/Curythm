@@ -101,8 +101,11 @@ interface ICuratedHook is ICuratedEvents {
     function setConfig(HookConfig calldata newConfig) external;
 
     // ------------------------------------------------------------------ risk levers
-    /// @notice Timelock: any value within bounds (≤ 2e18). Guardian: only ≤ current (risk-reducing, §11).
+    /// @notice Timelock: any value within bounds (≤ 2e18). Guardian (the Guardian contract, the only GUARDIAN_ROLE
+    ///         holder): any value within bounds; it lowers k on a tighten and restores the saved cap on a relax its
+    ///         provenance rules allow (design/changes/F1.md).
     function setMaxMultiplier(uint256 newMaxMultiplierWad) external;
-    /// @notice Guardian may pause (true); only the timelock may unpause (false).
+    /// @notice Guardian may pause (true). Unpause (false): the timelock, or the Guardian contract when its provenance
+    ///         rules allow (design/changes/F1.md).
     function setSurchargePaused(bool paused) external;
 }

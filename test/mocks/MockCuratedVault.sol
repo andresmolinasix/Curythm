@@ -156,4 +156,12 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
         depositsPaused = paused;
         emit DepositsPausedSet(paused);
     }
+
+    // ------------------------------------------------------------------ keepers (F1, design/changes/F1.md)
+    /// @dev The mock has no roles: records the last revoked keeper for tests.
+    address public lastRevokedKeeper;
+
+    function revokeKeeper(address keeper) external {
+        lastRevokedKeeper = keeper;
+    }
 }

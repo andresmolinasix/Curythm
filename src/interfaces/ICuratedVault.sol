@@ -73,6 +73,10 @@ interface ICuratedVault is IERC4626 {
     function setDepositCap(uint256 cap) external; // timelock
     function setBufferTargetBps(uint256 bps) external; // timelock, 1000–2000
     function setMaxQueueDelay(uint256 delay) external; // timelock, 1 h–7 d
-    /// @notice Guardian may pause (true); only the timelock may unpause (false).
+    /// @notice Guardian may pause (true). Unpause (false): the timelock, or the Guardian contract when its provenance
+    ///         rules allow (design/changes/F1.md). Withdrawals are never paused.
     function setDepositsPaused(bool paused) external;
+    /// @notice GUARDIAN_ROLE (the Guardian contract) only: revoke KEEPER_ROLE from `keeper`. Revoke only; granting
+    ///         KEEPER_ROLE stays with DEFAULT_ADMIN_ROLE (timelock), which remains the role's admin.
+    function revokeKeeper(address keeper) external;
 }

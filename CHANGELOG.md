@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### F1 — role matrix (design/roles.md, test/utils/RoleMatrix.sol)
+- **F1 roles**: `design/roles.md` lists every role, who holds it, and the functions each role may call, for the built
+  contracts (hook, oracle, four triggers, RiskEngine) and the interface-only ones (strategy, vault, hedge reporter,
+  Guardian). It records the owner decisions of 2026-12-03:
+  - only the Guardian contract holds GUARDIAN_ROLE on the targets;
+  - the monitor may tighten surcharge, fallback and deposits; only the multisig may `enterExit`;
+  - relax provenance: the multisig clears monitor-set flags, the timelock clears the rest; re-asserting a set flag
+    reverts for everyone;
+  - withdrawals are never pausable;
+  - one KEEPER_ROLE (accepted trade-off); the multisig can revoke keepers at once but never grant them;
+  - plain AccessControl with the timelock as sole admin;
+  - G4 alerts on role events;
+  - the S1 handover order and checks.
+  - `test/utils/RoleMatrix.sol`: shared checks for E, F3/F4, I1 and I2. It rebuilds role holders from
+    RoleGranted/RoleRevoked events (plain AccessControl is not enumerable) and provides `assertSoleAdmin`,
+    `assertGuardianIsContractOnly`, `assertRoleAdminsDefault`, `assertHandedOver`, `handOver` and
+    `assertCallUnauthorized`.
+  - `test/unit/Roles.t.sol`: 28 tests (8 fuzz) on the real contracts after the S1 handover; 2 encode the post-D5 hook
+    rule and are skipped until D5 merges.
+  - Interface change `design/changes/F1.md`, **approved 2026-12-03**, with the exact diff in §5:
+    - IGuardian: provenance NatSpec, the `setBy(uint8)` view and `Guardian__InvalidFlag`, `enterExit` GUARDIAN_ROLE
+      only, `revokeKeeper(address,bytes32)` and `KeeperRevoked`;
+    - `revokeKeeper(address)` on IStrategyManager and ICuratedVault;
+    - relax NatSpec on ICuratedHook, IStrategyManager and ICuratedVault;
+    - GUARDIAN_FLAG_* and SET_BY_* constants in CuratedTypes.
+    - The hook's relax branch (H-a) lands in D5.
+
 ### D4 — afterSwap accounting (fail-open)
 - D4: `CuratedHook._afterSwap`.
   - Reads this swap's pricing from transient storage (`_swapPricing()`, only inside the swap) and the post-swap slot0, then builds the `SwapRecord`. When the oracle read failed, `oracleAge` is `type(uint256).max` and `oraclePrice` is 0, in both the record and `SwapClassified`.
