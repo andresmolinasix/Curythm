@@ -88,4 +88,36 @@ contract FeeClampFuzzTest is Test {
         if (m <= WAD) assertLe(f, baseFee);
         else assertGe(f, baseFee);
     }
+
+    // ================================================================== owner conditions (B4 review)
+
+    /// @dev m = 1e18 inside any valid config returns exactly baseFee.
+    function testFuzz_oneX_exactlyBaseFee(uint24 baseFee, uint24 minFee, uint24 maxFee, uint256 cap) public pure {
+        baseFee = uint24(bound(baseFee, 0, LPFeeLibrary.MAX_LP_FEE));
+        maxFee = uint24(bound(maxFee, baseFee, LPFeeLibrary.MAX_LP_FEE));
+        minFee = uint24(bound(minFee, 0, baseFee));
+        cap = bound(cap, WAD, 2e18);
+        assertEq(FeeClamp.fee(baseFee, WAD, cap, minFee, maxFee), baseFee);
+    }
+
+    /// @dev Products within one pip of a clamp bound (exact or with a remainder): the result is the exact product
+    ///      when exact and inside, and never leaves [lo, hi].
+    function testFuzz_nearClampBoundaries(uint24 baseFee, uint24 bound_, int256 offsetWei, bool atMax) public pure {
+        baseFee = uint24(bound(baseFee, 1, 100_000));
+        bound_ = uint24(bound(bound_, 1, LPFeeLibrary.MAX_LP_FEE));
+        // m such that baseFee · m ≈ bound_ · 1e18 ± up to 1 pip (in 1e-18 pip units)
+        offsetWei = bound(offsetWei, -1e18, 1e18);
+        int256 target = int256(uint256(bound_)) * 1e18 + offsetWei;
+        vm.assume(target >= 0);
+        uint256 m = uint256(target) / baseFee;
+        uint24 minFee = atMax ? 0 : bound_;
+        uint24 maxFee = atMax ? bound_ : LPFeeLibrary.MAX_LP_FEE;
+        uint24 f = FeeClamp.fee(baseFee, m, type(uint256).max, minFee, maxFee);
+        assertGe(f, minFee);
+        assertLe(f, maxFee);
+        uint256 product = uint256(baseFee) * m;
+        if (product % WAD == 0 && product / WAD >= minFee && product / WAD <= maxFee) {
+            assertEq(f, product / WAD, "exact product inside the bounds is returned unchanged");
+        }
+    }
 }
