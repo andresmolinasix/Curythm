@@ -37,6 +37,7 @@ sequenceDiagram
     D->>H: CREATE2 at mined address (exactly V1_FLAGS)
     D->>S: deploy Strategy(hook, oracle, risk, reporter, adapter)
     D->>V: deploy Vault(USDC, strategy) + seed dead shares
+    D->>D: Risk.bind(H, S, Reporter) (one-time, DEFAULT_ADMIN_ROLE; writes storage sentinels)
     D->>H: registerStrategyManager(S)
     D->>PM: initialize(PoolKey{ETH, USDC, DYNAMIC_FEE_FLAG, 60, H}, sqrtPrice from oracle)
     PM->>H: beforeInitialize → checks fee flag, spacing 60, strategy registered

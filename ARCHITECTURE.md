@@ -257,7 +257,7 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 | trigger | TimeWindowTrigger | {TimeWindow, Gap, Composite} | Timelock |
 | W / moveBps | 12 s / 5 bps | W ∈ {1, 2, 5, 12}; moveBps ∈ [1, 50] (wider needs a proposal) | Timelock |
 | k | 2.0 | 1.0–2.0 (k > 2 needs a proposal) | Timelock; guardian may lower |
-| δ (Gap) | TBD (pre-registration) | — | Timelock |
+| δ (Gap) | TBD (pre-registration); no default | signed pips, [−1_000, 2_000] (−10 … +20 bps); wider needs a proposal | Timelock |
 | maxOracleAge (price) | 360 s hard (heartbeat + 60 s slack); alert at > 300 s (heartbeat) | — | Timelock |
 | oracle push rule | signal (> moveBps move) + deviation 10 bps + heartbeat 300 s | heartbeat 5–10 min | Off-chain (G1); deviation band also sets the haircut |
 | maxChangeBps | 150 | with a recovery path (A1) | Timelock |
