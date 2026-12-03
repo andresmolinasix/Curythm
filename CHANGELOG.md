@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### D4 — afterSwap accounting (fail-open)
+- D4: `CuratedHook._afterSwap`.
+  - Reads this swap's pricing from transient storage (`_swapPricing()`, only inside the swap) and the post-swap slot0, then builds the `SwapRecord`. When the oracle read failed, `oracleAge` is `type(uint256).max` and `oraclePrice` is 0, in both the record and `SwapClassified`.
+  - Calls `IRiskEngine.recordSwap` through `SafeCall.callExact` (riskGas cap, exactly 192 bytes). On success: `HedgeIntentRaised` (`HedgeBand.fromUpdate`) iff `RISK_FLAG_HEDGE_NEEDED`, `OutOfRange` iff `RISK_FLAG_LEFT_RANGE`.
+  - A failed call or an out-of-bounds `RiskUpdate` raises `Alert(RISK_FAILED)` and no hedge or range events (`_validRiskUpdate`: |deltaBook|, |hedgePosition| ≤ int256.max/2; ticks within [MIN_TICK, MAX_TICK]; tickLower < tickUpper when LEFT_RANGE is set).
+  - Emits `SwapClassified`, then the alerts, also while paused: at most one oracle alert (FAILED 0 > STALE age > AGE age), TRIGGER_FAILED, and POOL_ORACLE_DEVIATION (bps rounded up, post-swap pool sqrtPrice vs oracle sqrtPriceX96, overflow-free, saturating).
+  - The only revert left is `SafeCall__InsufficientGas` (T22).
+- D4: the internal `Pricing` struct and transient storage carry the oracle's sqrtPriceX96 (for the deviation alert).
+- D4: test harness `test/utils/CuratedHookHarness.sol` (moved out of the D3 transient test). Mock default config `riskGas` raised to 500k (MockRiskEngine stores the whole record). The whole-swap snapshots are renamed `test_gas_beforeSwap_<case>` → `test_gas_swap_<case>` (both callbacks) and run with the real C2 RiskEngine behind afterSwap. `_beforeSwap` / `_afterSwap` are now `virtual` (no behaviour or gas change) so the test-only gas probe can time them step by step. New `test/gas/CuratedHookGasBreakdown.t.sol`: per-step afterSwap gas, plus the marginal gas over a no-op-hook pool and a hookless pool.
+
 ### G1 — oracle updater (keepers/oracle_updater)
 - **G1 oracle updater** (`keepers/oracle_updater/`, Python). It is now the single definition of the reference
   (ETHUSDT ÷ 60 s median USDCUSDT) and of lastMove (> 5 bps 1 s ETHUSDT move, `sizeBps = ceil(|r| bps)` clamped to 65,535 with the true direction and an alert,
