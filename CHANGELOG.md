@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### B4 FeeClamp
+- B4: `FeeClamp` library (`src/libraries/FeeClamp.sol`): fee = clamp(⌈baseFee × min(m, maxMultiplierWad) / 1e18⌉, lo, hi) with hi = min(maxFee, MAX_LP_FEE), lo = min(minFee, hi). Rounds up only with a remainder (owner decision; m = 1x returns exactly baseFee, exact products at minFee/maxFee return that bound), always clamps (also m = 1x: the fail-open base-fee path `fee(baseFee, 1e18, …)` is clamped too), never reverts for any input. `isValidConfig` (minFee ≤ baseFee ≤ maxFee ≤ MAX_LP_FEE, 1x ≤ cap ≤ 2x; the cap ≥ 1x rule is an owner condition) for the hook's setters (D5). 379 gas inline (saturating branch 287). Fuzz: never exceeds the bounds; exact-ceiling reference.
+
+## Report
+
+### B3 CounterMoveDiscount + CompositeTrigger
+- B3: `CounterMoveDiscount` (`src/CounterMoveDiscount.sol`): discount for swaps against a recent qualifying move; off by default (disabled, discount 1.0), discount ∈ [0.8, 1.0] (owner decision). `CompositeTrigger` (`src/CompositeTrigger.sol`): TimeWindow + Gap + CounterMove rules inside one contract (no sub-trigger calls), one SLOAD, never reverts; owner combination rule (max k of the surcharge rules that fire, else the discount, else 1x; a surcharged swap is never discounted; a rule that can't evaluate doesn't fire); defaults TimeWindow on (12 s / 5 / 2.0), Gap off (δ a required constructor argument), CounterMove off. Shared pure rules in `src/libraries/TriggerRules.sol`; B1/B2 unchanged, equivalence proven by fuzzing. Worst case 5,083 gas in-cap with all rules on (budget 5.5k, owner decision).
+
+## Report
+
 ### C3 Hedge-band logic
 - `src/libraries/HedgeBand.sol`: the hedge-band rule and the `HedgeIntent` both emitters build. gap = Δ_book + hedgePosition (signed; a short hedge is negative). `isNeeded` = |gap| > band (strict); `build`; `fromUpdate(RiskUpdate)` for the hook; `fromEngine(IRiskEngine, sqrtPriceX96)` for the strategy. Both stamp `block.timestamp`.
 - **Who emits `ICuratedEvents.HedgeIntentRaised` (for lanes D and E):**
