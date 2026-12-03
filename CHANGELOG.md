@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Hook initialization (owner decision 2026-12-03)
+- `beforeInitialize` is admin-only and checks the whole PoolKey against constructor immutables (native ETH, USDC, dynamic fee, 60, this); one pool only. Deploy order: deploy → initialize → bind RiskEngine → assert → renounce. E1 rejects the first liquidity add at an off price. New threat T25 (init front-run). ARCHITECTURE §4 `afterInitialize` aligned with the frozen interface. BACKLOG D1, E1, I2; sequence S1.
+
 ### T0.3 Test harness
 
 - T0.3: `test/utils/Fixtures.sol`, the shared v4 test base for D, E and I1. It deploys the PoolManager (from its artifact), the v4 swap and modifyLiquidity test routers, a 6-decimal USDC mock, `MockPriceOracle` and a hook mined at a v1-flag address (CREATE2 factory). It initializes the native-ETH/USDC dynamic-fee pool (tickSpacing 60, tick −195,600) and seeds liquidity. Helpers cover liquidity and swaps, oracle price/sqrtPrice/lastMove, USDC/ETH price ↔ sqrtPriceX96 conversion, `coolCallOuts` for cold-gas measurements, time warping and labelled actors.
