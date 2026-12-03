@@ -134,15 +134,6 @@ contract CuratedHookInitTest is CuratedHookFixtures {
         assertEq(storedFee, 0, "override, not stored");
     }
 
-    /// @notice D1 stubs: liquidity add and remove pass through (D2 adds the StrategyManager gate).
-    function test_liquidityStubs_addAndRemove() public {
-        deployAllAfterStack();
-        addLiquidity(bob, SEED_TICK_LOWER, SEED_TICK_UPPER, 1e15, bytes32(uint256(7)));
-        assertEq(manager.getLiquidity(poolId), SEED_LIQUIDITY + 1e15);
-        addLiquidity(bob, SEED_TICK_LOWER, SEED_TICK_UPPER, -1e15, bytes32(uint256(7)));
-        assertEq(manager.getLiquidity(poolId), SEED_LIQUIDITY);
-    }
-
     // ================================================================== non-conforming pools
 
     function testFuzz_initialize_anyStaticFee_reverts(uint24 fee) public {
@@ -272,13 +263,6 @@ contract CuratedHookInitTest is CuratedHookFixtures {
 
     // ================================================================== helpers
 
-    /// @dev The rest of CuratedHookFixtures.deployAll after `deployCuratedHookStack()` (already run in setUp).
-    function deployAllAfterStack() internal {
-        curatedHook.registerStrategyManager(address(strategy));
-        initEthUsdcPool(hook, startSqrtPrice);
-        addLiquidity(lp, SEED_TICK_LOWER, SEED_TICK_UPPER, int256(uint256(SEED_LIQUIDITY)), bytes32(0));
-    }
-
     address internal constant TIMELOCK = address(0x71e10c);
 
     /// @dev S1 handover: grant DEFAULT_ADMIN_ROLE to the timelock, then the deployer (this test) renounces it.
@@ -317,13 +301,19 @@ contract CuratedHookInitTest is CuratedHookFixtures {
         );
     }
 
-    /// @dev Mines a v1-flag address for these constructor args and expects the constructor to revert with
-    ///      CuratedHook__ParameterOutOfBounds (BaseHook's address check passes, so the revert is ours).
+    /// @dev Expects the constructor to revert CuratedHook__ParameterOutOfBounds for these args. Mining runs inside
+    ///      `mineAndDeploy`, an external call, so each mining loop gets fresh memory (five loops in one frame ran out
+    ///      of memory under the unoptimized coverage build).
     function _expectConstructorRevert(bytes memory args) internal {
+        vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
+        this.mineAndDeploy(args);
+    }
+
+    /// @dev Mines a v1-flag address for these args (BaseHook's address check passes, so a revert is ours) and deploys.
+    function mineAndDeploy(bytes calldata args) external returns (address) {
         bytes memory initCode = abi.encodePacked(type(CuratedHook).creationCode, args);
         (, bytes32 salt) = HookMiner.find(address(this), V1_FLAGS, initCode, HOOK_MINER_MAX_LOOP);
-        vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
-        this.deployWithSalt(salt, args);
+        return this.deployWithSalt(salt, args);
     }
 
     /// @dev `new` needs typed constructor args, so they are passed encoded and decoded here.
