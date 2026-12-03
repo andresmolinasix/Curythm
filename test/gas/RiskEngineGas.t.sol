@@ -4,7 +4,8 @@ pragma solidity 0.8.39;
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {RiskEngine} from "../../src/RiskEngine.sol";
-import {FEE_REASON_SURCHARGED, Position, SwapRecord} from "../../src/interfaces/CuratedTypes.sol";
+import {FEE_REASON_SURCHARGED, HookConfig, Position, SwapRecord} from "../../src/interfaces/CuratedTypes.sol";
+import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {GasBudget} from "../utils/GasBudget.sol";
 import {CallOutGasBase} from "./CallOutGas.t.sol";
 
@@ -23,6 +24,10 @@ contract RiskEngineGasTest is CallOutGasBase {
     function setUp() public override {
         super.setUp();
         engine = new RiskEngine(address(this), 0.5e18, 330);
+        // The bound hook must expose config().maxOracleAge > oracleAlertAge (bind checks it); stub it here.
+        HookConfig memory hc;
+        hc.maxOracleAge = 360;
+        vm.mockCall(address(meter), abi.encodeCall(ICuratedHook.config, ()), abi.encode(hc));
         engine.bind(address(meter), strategy, reporter);
         vm.prank(strategy);
         engine.setPosition(Position(TL, TU, 1e18, bytes32(0)), 1e18);

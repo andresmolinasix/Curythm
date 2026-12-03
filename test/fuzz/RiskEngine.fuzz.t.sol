@@ -9,6 +9,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {RiskEngine} from "../../src/RiskEngine.sol";
 import {
     FEE_REASON_BASE,
+    HookConfig,
     Position,
     RISK_FLAG_HEDGE_NEEDED,
     RiskState,
@@ -16,16 +17,22 @@ import {
     SwapRecord
 } from "../../src/interfaces/CuratedTypes.sol";
 import {LPMath} from "../../src/libraries/LPMath.sol";
+import {MockCuratedHook} from "../mocks/MockCuratedHook.sol";
 
 /// @notice C2 fuzz: Δ_book and capital against LPMath, the hedge-band rule, and the fee formula.
 contract RiskEngineFuzzTest is Test {
     RiskEngine internal engine;
-    address internal hook = makeAddr("hook");
+    address internal hook;
     address internal strategy = makeAddr("strategy");
     address internal reporter = makeAddr("reporter");
 
     function setUp() public {
         engine = new RiskEngine(address(this), 0.5e18, 330);
+        MockCuratedHook h = new MockCuratedHook();
+        HookConfig memory c;
+        c.maxOracleAge = 360;
+        h.setConfig(c);
+        hook = address(h);
         engine.bind(hook, strategy, reporter);
     }
 

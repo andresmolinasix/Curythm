@@ -14,6 +14,7 @@ import {
     FEE_REASON_ORACLE_STALE,
     FEE_REASON_SURCHARGED,
     FEE_REASON_TRIGGER_FAILED,
+    HookConfig,
     Position,
     RISK_FLAG_HEDGE_NEEDED,
     RISK_FLAG_LEFT_RANGE,
@@ -24,6 +25,7 @@ import {
 } from "../../src/interfaces/CuratedTypes.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
 import {LPMath} from "../../src/libraries/LPMath.sol";
+import {MockCuratedHook} from "../mocks/MockCuratedHook.sol";
 
 /// @notice C2 unit tests: bind, access control, every counter and flag path, Δ_book and band, views, parameters.
 contract RiskEngineTest is Test {
@@ -35,13 +37,25 @@ contract RiskEngineTest is Test {
     uint256 internal constant IDLE = 2e18;
 
     RiskEngine internal engine;
-    address internal hook = makeAddr("hook");
+    uint256 internal constant HOOK_MAX_ORACLE_AGE = 360;
+
+    MockCuratedHook internal hookMock;
+    address internal hook;
     address internal strategy = makeAddr("strategy");
     address internal reporter = makeAddr("reporter");
     address internal timelock = makeAddr("timelock");
 
     function setUp() public {
         engine = new RiskEngine(address(this), 0.5e18, 330);
+        hookMock = new MockCuratedHook();
+        _setHookMaxOracleAge(HOOK_MAX_ORACLE_AGE);
+        hook = address(hookMock);
+    }
+
+    function _setHookMaxOracleAge(uint256 maxAge) internal {
+        HookConfig memory c;
+        (c.baseFee, c.oracleAlertAge, c.maxOracleAge) = (3000, 330, maxAge);
+        hookMock.setConfig(c);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -84,7 +98,7 @@ contract RiskEngineTest is Test {
         emit IRiskEngine.HedgeBandSet(0.75e18);
         vm.expectEmit();
         emit RiskEngine.OracleAlertAgeSet(360);
-        RiskEngine e = new RiskEngine(timelock, 0.75e18, 360);
+        RiskEngine e = new RiskEngine(timelock, 0.75e18, 360); // 360: inside both [300, 600] and [300, 360]
         assertEq(e.bandEthPer10kWad(), 0.75e18);
         assertEq(e.oracleAlertAge(), 360);
         assertTrue(e.hasRole(e.DEFAULT_ADMIN_ROLE(), timelock));
@@ -109,22 +123,83 @@ contract RiskEngineTest is Test {
     function test_constructor_reverts() public {
         vm.expectRevert(RiskEngine.RiskEngine__ZeroAddress.selector);
         new RiskEngine(address(0), 0.5e18, 330);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        new RiskEngine(timelock, 0.4e18, 330);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        new RiskEngine(timelock, 0.5e18, 299);
     }
 
-    function test_setHedgeBand_boundsEventAndRole() public {
+    /// @dev Boundaries are written against the contract's constants, so a decision on a range only edits the constant.
+    function test_hedgeBand_boundaries() public {
+        uint256 lo = engine.MIN_BAND_ETH_PER_10K();
+        uint256 hi = engine.MAX_BAND_ETH_PER_10K();
+        engine.setHedgeBand(lo);
+        assertEq(engine.bandEthPer10kWad(), lo);
+        engine.setHedgeBand(hi);
+        assertEq(engine.bandEthPer10kWad(), hi);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setHedgeBand(lo - 1);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setHedgeBand(hi + 1);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        new RiskEngine(timelock, lo - 1, engine.DEFAULT_ORACLE_ALERT_AGE());
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        new RiskEngine(timelock, hi + 1, engine.DEFAULT_ORACLE_ALERT_AGE());
+    }
+
+    /// @dev Owner rule (C2): heartbeat < oracleAlertAge < hook.maxOracleAge. Before bind only > 0 and uint32 apply.
+    function test_oracleAlertAge_beforeBind_onlyPositiveAndUint32() public {
+        engine.setOracleAlertAge(1);
+        engine.setOracleAlertAge(type(uint32).max);
+        assertEq(engine.oracleAlertAge(), type(uint32).max);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setOracleAlertAge(0);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setOracleAlertAge(uint256(type(uint32).max) + 1);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        new RiskEngine(timelock, engine.DEFAULT_BAND_ETH_PER_10K(), 0);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        new RiskEngine(timelock, engine.DEFAULT_BAND_ETH_PER_10K(), uint256(type(uint32).max) + 1);
+    }
+
+    function test_bind_alertAgeMustBeBelowHookMaxOracleAge() public {
+        engine.setOracleAlertAge(HOOK_MAX_ORACLE_AGE); // equal → bind reverts
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.bind(hook, strategy, reporter);
+        engine.setOracleAlertAge(HOOK_MAX_ORACLE_AGE - 1); // max − 1 → bind succeeds
+        engine.bind(hook, strategy, reporter);
+        assertEq(engine.hook(), hook);
+    }
+
+    /// @dev The current (constructor) value is checked too: hook max lowered to the engine's 330 → bind reverts.
+    function test_bind_revertsWhenCurrentAlertAgeNotBelowHookMax() public {
+        _setHookMaxOracleAge(engine.oracleAlertAge());
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.bind(hook, strategy, reporter);
+        _setHookMaxOracleAge(engine.oracleAlertAge() - 1);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.bind(hook, strategy, reporter);
+    }
+
+    function test_bind_hookWithoutConfigReverts() public {
+        vm.expectRevert();
+        engine.bind(makeAddr("eoa"), strategy, reporter);
+    }
+
+    function test_setOracleAlertAge_afterBind_belowHookMax() public {
+        _bound();
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setOracleAlertAge(HOOK_MAX_ORACLE_AGE); // equal → revert
+        engine.setOracleAlertAge(HOOK_MAX_ORACLE_AGE - 1); // max − 1 → OK
+        assertEq(engine.oracleAlertAge(), HOOK_MAX_ORACLE_AGE - 1);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.setOracleAlertAge(HOOK_MAX_ORACLE_AGE + 1);
+        // The hook's max is read live: raising it allows a higher alert age.
+        _setHookMaxOracleAge(600);
+        engine.setOracleAlertAge(599);
+        assertEq(engine.oracleAlertAge(), 599);
+    }
+
+    function test_setHedgeBand_eventAndRole() public {
         vm.expectEmit(address(engine));
-        emit IRiskEngine.HedgeBandSet(1e18);
-        engine.setHedgeBand(1e18);
-        assertEq(engine.bandEthPer10kWad(), 1e18);
-        engine.setHedgeBand(0.5e18);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setHedgeBand(1e18 + 1);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setHedgeBand(0.5e18 - 1);
+        emit IRiskEngine.HedgeBandSet(0.6e18);
+        engine.setHedgeBand(0.6e18);
         bytes32 adminRole = engine.DEFAULT_ADMIN_ROLE();
         vm.prank(hook);
         vm.expectRevert(
@@ -133,21 +208,17 @@ contract RiskEngineTest is Test {
         engine.setHedgeBand(0.6e18);
     }
 
-    function test_setOracleAlertAge_boundsEventAndRole() public {
+    function test_setOracleAlertAge_eventAndRole() public {
+        uint256 age = engine.DEFAULT_ORACLE_ALERT_AGE();
         vm.expectEmit(address(engine));
-        emit RiskEngine.OracleAlertAgeSet(600);
-        engine.setOracleAlertAge(600);
-        assertEq(engine.oracleAlertAge(), 600);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setOracleAlertAge(601);
-        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setOracleAlertAge(299);
+        emit RiskEngine.OracleAlertAgeSet(age);
+        engine.setOracleAlertAge(age);
         bytes32 adminRole = engine.DEFAULT_ADMIN_ROLE();
         vm.prank(hook);
         vm.expectRevert(
             abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, hook, adminRole)
         );
-        engine.setOracleAlertAge(330);
+        engine.setOracleAlertAge(age);
     }
 
     // ------------------------------------------------------------------ bind
@@ -257,8 +328,9 @@ contract RiskEngineTest is Test {
         engine.setPosition(Position(TickMath.MIN_TICK - 1, TU, LIQ, bytes32(0)), 0);
         vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
         engine.setPosition(Position(TL, TickMath.MAX_TICK + 1, LIQ, bytes32(0)), 0);
+        engine.setPosition(Position(TL, TU, LIQ, bytes32(0)), type(uint80).max); // max accepted
         vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setPosition(Position(TL, TU, LIQ, bytes32(0)), 2 ** 80);
+        engine.setPosition(Position(TL, TU, LIQ, bytes32(0)), uint256(type(uint80).max) + 1);
         // An empty position (strategy pulled) needs no valid range.
         engine.setPosition(Position(0, 0, 0, bytes32(0)), IDLE);
         vm.stopPrank();
@@ -273,12 +345,14 @@ contract RiskEngineTest is Test {
         assertEq(engine.riskState().hedgePosition, -5e18);
         vm.prank(reporter);
         vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setHedgePosition(int256(2 ** 95));
+        engine.setHedgePosition(int256(type(int96).max) + 1);
         vm.prank(reporter);
         vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
-        engine.setHedgePosition(-int256(2 ** 95) - 1);
+        engine.setHedgePosition(int256(type(int96).min) - 1);
         vm.prank(reporter);
-        engine.setHedgePosition(type(int96).min); // the bound itself is accepted
+        engine.setHedgePosition(type(int96).max); // the bounds themselves are accepted
+        vm.prank(reporter);
+        engine.setHedgePosition(type(int96).min);
     }
 
     // ------------------------------------------------------------------ recordSwap: wire format
@@ -434,13 +508,31 @@ contract RiskEngineTest is Test {
         assertTrue(u.flags & RISK_FLAG_HEDGE_NEEDED != 0);
     }
 
-    /// @dev A single swap whose USDC volume overflows uint64 reverts (the hook fails open; accounting skipped).
-    function test_recordSwap_flowOverflowReverts() public {
+    /// @dev Per-swap volume: up to type(uint64).max − 1 fits on top of the sentinel; max + 1 reverts the bounds check.
+    function test_recordSwap_volumeBounds() public {
         _withPosition();
         SwapRecord memory r = _rec(T_IN);
+        r.feePips = 0;
+        r.amount1 = -int128(uint128(type(uint64).max) - 1);
+        _record(r);
+        assertEq(engine.riskState().unflaggedVolumeUsdc, type(uint64).max - 1);
         r.amount1 = -int128(uint128(type(uint64).max) + 1);
         vm.prank(hook);
         vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
         engine.recordSwap(r);
+    }
+
+    /// @dev Per-swap fee at max + 1 reverts the bounds check: ETH-in, 100% fee, price 1e12 USDC/ETH ⇒ fee = amount0.
+    function test_recordSwap_feeBounds() public {
+        _withPosition();
+        SwapRecord memory r = _rec(T_IN);
+        (r.zeroForOne, r.amount1, r.feePips, r.oraclePrice) = (true, 1e6, 1e6, 1e30);
+        r.amount0 = -int128(uint128(type(uint64).max) + 1);
+        vm.prank(hook);
+        vm.expectRevert(IRiskEngine.RiskEngine__ParameterOutOfBounds.selector);
+        engine.recordSwap(r);
+        r.amount0 = -int128(uint128(type(uint64).max) - 1); // fits on top of the sentinel
+        _record(r);
+        assertEq(engine.riskState().unflaggedFeesUsdc, type(uint64).max - 1);
     }
 }
