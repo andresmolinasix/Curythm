@@ -27,6 +27,7 @@ class ReplayStats:
     calldata_bytes: list = field(default_factory=list)
     raw_txs: list = field(default_factory=list)
     gaps: int = 0
+    clamped: int = 0  # sizeBps clamp alerts (lastmove_spec §5)
 
 
 def run(
@@ -91,4 +92,5 @@ def run(
         if jsonl is not None:
             jsonl.write(json.dumps(rec, separators=(",", ":")) + "\n")
     st.gaps = ref.gaps
+    st.clamped = ref.clamped
     return st
