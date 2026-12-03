@@ -30,3 +30,6 @@ __pycache__/
 
 # Research inputs: local only, never committed (copied from the research workspace)
 /research/
+
+# Integrator coordination notes (STATUS.md, escalations): local to the main worktree
+/coord/

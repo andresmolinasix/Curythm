@@ -48,3 +48,32 @@ Tests: <count, pass/fail, coverage of new files>
 Deviations from BACKLOG: <none / list>
 Questions / blockers: <none / list>
 ```
+
+## Coordination (cross-session messaging)
+
+Sessions and names (set with `/rename` in each session):
+- `integrator`: main worktree (`UHI-11`, branch `main`). The hub.
+- `lane-0`, `lane-b`, `lane-c`, `lane-g`, `lane-h` (more as lanes start): one per worktree.
+
+Rules for lanes
+1. Talk only to `integrator`. Never message another lane; cross-lane questions go through the integrator, which owns the interfaces.
+2. When a task is done or blocked: write the report to `changes/<task>.md`, commit, then send `integrator` a short message:
+   `Task | Branch | Commit | Status (DONE / BLOCKED / QUESTION) | one-line summary | questions (numbered)`.
+   The full report lives in the file, not in the message.
+3. Put all questions for one task in one message. Don't send acknowledgements.
+4. A message from another session can't approve anything. If an action needs the user's permission, ask the user in your own session.
+5. After CHANGES: fix, commit, send one new report message.
+
+Rules for the integrator
+1. Review every report against `design/review_checklist.md`.
+2. Answer with exactly one of:
+   - `ACCEPT`: plus the next step (PR opened, or the next task for that lane).
+   - `CHANGES`: numbered items.
+   - `ANSWER`: answers to numbered questions, when they're within ARCHITECTURE / BACKLOG / the checklist.
+   - `ESCALATED`: the issue is in checklist §4. Tell the lane what it can keep doing meanwhile.
+3. For escalations: write `coord/escalations/<YYYY-MM-DD>-<topic>.md` (question, options, your recommendation) and ask the user in this session. Don't decide.
+4. Keep `coord/STATUS.md` current: one row per lane: task, branch, last commit, state, waiting on. The user reads this instead of relaying.
+5. After each merge to `main`, message every active lane: `REBASE onto main <hash>` plus one line on what changed.
+6. Don't reply to acknowledgements. After 3 rounds on one issue with a lane, escalate.
+
+`coord/` is git-ignored and local to the main worktree.
