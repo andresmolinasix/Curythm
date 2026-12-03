@@ -92,11 +92,11 @@ def test_policy_reasons_and_priority():
     assert p.reason(obs(161, 150)) == "fresh"
     assert p.reason(obs(162, 150)) is None
     assert p.reason(obs(450, 150)) == "heartbeat"
-    assert p.counts == {"first": 1, "signal": 1, "fresh": 0, "heartbeat": 0}
+    assert p.counts == {"first": 1, "signal": 1, "deviation": 0, "fresh": 0, "heartbeat": 0}
 
 
 def test_policy_without_keep_fresh_and_change_bound():
-    p = PushPolicy(heartbeat_s=600, max_change_bps=50)
+    p = PushPolicy(heartbeat_s=600, max_change_bps=50, deviation_bps=None)
     p.record(obs(0), "first")
     assert p.reason(obs(5, 1)) is None  # an old move does not push
     assert p.reason(obs(599)) is None and p.reason(obs(600)) == "heartbeat"
@@ -104,6 +104,35 @@ def test_policy_without_keep_fresh_and_change_bound():
     assert p.over_bound == 1 and p.max_abs_change_bps == pytest.approx(60.0)
     with pytest.raises(ValueError):
         PushPolicy(heartbeat_s=0)
+
+
+def test_policy_deviation_push_and_priority():
+    p = PushPolicy(heartbeat_s=300, keep_fresh_s=12, deviation_bps=10)
+    p.record(obs(0), "first")
+    base = 3000 * 10**18
+    assert p.reason(obs(1, price=base + base * 10 // 10_000)) is None  # exactly 10 bps: not above the band
+    assert p.reason(obs(2, price=base + base * 11 // 10_000)) == "deviation"
+    assert p.reason(obs(3, price=base - base * 11 // 10_000)) == "deviation"
+    # signal beats deviation; deviation beats fresh and heartbeat
+    assert p.reason(obs(4, 4, True, price=base * 2)) == "signal"
+    assert p.reason(obs(5, 4, price=base * 2)) == "deviation"
+    assert p.reason(obs(400, price=base * 2)) == "deviation"
+    p.record(obs(5, 4, price=base * 2), "deviation")
+    assert p.reason(obs(6, 4, price=base * 2)) == "fresh"  # deviation measured from the new pushed price
+    assert p.counts["deviation"] == 1
+    with pytest.raises(ValueError):
+        PushPolicy(deviation_bps=0)
+
+
+@given(st.integers(-200, 200))
+def test_policy_deviation_band_property(bps_x10):
+    """A non-move second pushes for deviation iff |Δ| > 10 bps, before the heartbeat is due."""
+    p = PushPolicy(heartbeat_s=300)
+    base = 3000 * 10**18
+    p.record(obs(0, price=base), "first")
+    price = base + base * bps_x10 // 100_000
+    want = abs(price - base) * 10_000 > 10 * base
+    assert (p.reason(obs(10, price=price)) == "deviation") == want
 
 
 # ------------------------------------------------------------------ typed data
