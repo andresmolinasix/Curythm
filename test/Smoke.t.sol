@@ -33,65 +33,8 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {IAllowanceTransfer} from "permit2/src/interfaces/IAllowanceTransfer.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
+import {NoOpV1Hook, V1_FLAGS} from "./mocks/NoOpV1Hook.sol";
 import {HookMiner} from "./utils/HookMiner.sol";
-
-/// @notice No-op hook carrying exactly the v1 permission set (ARCHITECTURE §4).
-contract NoOpV1Hook is BaseHook {
-    constructor(IPoolManager pm) BaseHook(pm) {}
-
-    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
-        p.beforeInitialize = true;
-        p.afterInitialize = true;
-        p.beforeAddLiquidity = true;
-        p.beforeRemoveLiquidity = true;
-        p.beforeSwap = true;
-        p.afterSwap = true;
-    }
-
-    function _beforeInitialize(address, PoolKey calldata, uint160) internal pure override returns (bytes4) {
-        return this.beforeInitialize.selector;
-    }
-
-    function _afterInitialize(address, PoolKey calldata, uint160, int24) internal pure override returns (bytes4) {
-        return this.afterInitialize.selector;
-    }
-
-    function _beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4)
-    {
-        return this.beforeAddLiquidity.selector;
-    }
-
-    function _beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4)
-    {
-        return this.beforeRemoveLiquidity.selector;
-    }
-
-    function _beforeSwap(address, PoolKey calldata, SwapParams calldata, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4, BeforeSwapDelta, uint24)
-    {
-        return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 3000 | LPFeeLibrary.OVERRIDE_FEE_FLAG);
-    }
-
-    function _afterSwap(address, PoolKey calldata, SwapParams calldata, BalanceDelta, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4, int128)
-    {
-        return (this.afterSwap.selector, 0);
-    }
-}
 
 /// @title T0.1 toolchain smoke test
 /// @notice Proves: dependency tree resolves at the pinned versions; PoolManager (exact 0.8.26) deploys from its
@@ -100,10 +43,6 @@ contract NoOpV1Hook is BaseHook {
 contract SmokeTest is Test {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
-
-    uint160 internal constant V1_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG
-        | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-        | Hooks.AFTER_SWAP_FLAG;
 
     int24 internal constant TICK_SPACING = 60;
     /// @dev ≈ 3,000 USDC per ETH in raw units (1e6 / 1e18), rounded to a multiple of 60.
