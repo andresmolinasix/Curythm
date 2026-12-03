@@ -20,8 +20,8 @@ import {IToxicityTrigger} from "./interfaces/IToxicityTrigger.sol";
 /// @dev FAIL-OPEN: `multiplier` is view, makes no external calls, never reverts for any input, and reads a single
 ///      storage slot (bounded gas, well inside `HookConfig.triggerGas`). Parameters are set by DEFAULT_ADMIN_ROLE
 ///      (the TimelockController) within ARCHITECTURE §12 bounds: W ∈ {1, 2, 5, 12} s, k ∈ [1.0, 2.0],
-///      moveBps ∈ [1, 10_000]. Lowering the effective k in an emergency is the hook's job (`maxMultiplierWad`,
-///      guardian surcharge mode), not this contract's.
+///      moveBps ∈ [1, 50] bps (owner decision). Lowering the effective k in an emergency is the hook's job
+///      (`maxMultiplierWad`, guardian surcharge mode), not this contract's.
 contract TimeWindowTrigger is IToxicityTrigger, AccessControl {
     // ------------------------------------------------------------------ defaults (Route v1)
     uint256 public constant DEFAULT_WINDOW = 12;
@@ -32,7 +32,7 @@ contract TimeWindowTrigger is IToxicityTrigger, AccessControl {
     uint256 public constant MIN_K_WAD = WAD;
     uint256 public constant MAX_K_WAD = 2e18; // k > 2 needs a proposal (ARCHITECTURE §12)
     uint256 public constant MIN_MOVE_BPS = 1;
-    uint256 public constant MAX_MOVE_BPS = 10_000;
+    uint256 public constant MAX_MOVE_BPS = 50; // owner decision (ARCHITECTURE §12)
 
     // ------------------------------------------------------------------ events
     event WindowSet(uint256 window);
@@ -56,7 +56,7 @@ contract TimeWindowTrigger is IToxicityTrigger, AccessControl {
 
     /// @param admin Receives DEFAULT_ADMIN_ROLE (the TimelockController in production).
     /// @param window_ W in seconds, one of {1, 2, 5, 12}.
-    /// @param moveBps_ Move-size threshold in bps (strictly exceeded), in [1, 10_000].
+    /// @param moveBps_ Move-size threshold in bps (strictly exceeded), in [MIN_MOVE_BPS, MAX_MOVE_BPS] = [1, 50].
     /// @param kWad_ Multiplier in WAD, in [1e18, 2e18].
     constructor(address admin, uint256 window_, uint256 moveBps_, uint256 kWad_) {
         if (admin == address(0)) revert TimeWindowTrigger__ZeroAdmin();

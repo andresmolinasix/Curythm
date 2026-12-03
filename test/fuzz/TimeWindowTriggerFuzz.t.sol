@@ -43,7 +43,7 @@ contract TimeWindowTriggerFuzzTest is Test {
     ) public {
         uint256 w = _window(wIdx);
         k = bound(k, WAD, 2e18);
-        moveBps = bound(moveBps, 1, 10_000);
+        moveBps = bound(moveBps, 1, 50);
         nowTs = bound(nowTs, 1, type(uint64).max);
         vm.warp(nowTs);
         age = bound(age, 0, 3 * w); // concentrate around the window edge
@@ -99,7 +99,7 @@ contract TimeWindowTriggerFuzzTest is Test {
             t.setWindow(w);
         }
 
-        if (moveBps >= 1 && moveBps <= 10_000) {
+        if (moveBps >= t.MIN_MOVE_BPS() && moveBps <= t.MAX_MOVE_BPS()) {
             t.setMoveBps(moveBps);
             assertEq(t.moveBps(), moveBps);
         } else {

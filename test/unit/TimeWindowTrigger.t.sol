@@ -165,6 +165,8 @@ contract TimeWindowTriggerTest is Test {
         assertTrue(trigger.hasRole(trigger.DEFAULT_ADMIN_ROLE(), admin));
         assertEq(trigger.DEFAULT_WINDOW(), 12);
         assertEq(trigger.DEFAULT_MOVE_BPS(), 5);
+        assertEq(trigger.MIN_MOVE_BPS(), 1);
+        assertEq(trigger.MAX_MOVE_BPS(), 50);
         assertEq(trigger.DEFAULT_K_WAD(), 2e18);
     }
 
@@ -220,14 +222,14 @@ contract TimeWindowTriggerTest is Test {
         emit TimeWindowTrigger.WindowSet(1);
         trigger.setWindow(1);
         vm.expectEmit(address(trigger));
-        emit TimeWindowTrigger.MoveBpsSet(10_000);
-        trigger.setMoveBps(10_000);
+        emit TimeWindowTrigger.MoveBpsSet(50);
+        trigger.setMoveBps(trigger.MAX_MOVE_BPS());
         vm.expectEmit(address(trigger));
         emit TimeWindowTrigger.MultiplierSet(1e18);
         trigger.setMultiplier(1e18);
         vm.stopPrank();
         assertEq(trigger.window(), 1);
-        assertEq(trigger.moveBps(), 10_000);
+        assertEq(trigger.moveBps(), trigger.MAX_MOVE_BPS());
         assertEq(trigger.kWad(), 1e18);
     }
 
@@ -237,8 +239,8 @@ contract TimeWindowTriggerTest is Test {
         trigger.setWindow(0);
         vm.expectRevert(abi.encodeWithSelector(TimeWindowTrigger.TimeWindowTrigger__InvalidWindow.selector, 13));
         trigger.setWindow(13);
-        vm.expectRevert(abi.encodeWithSelector(TimeWindowTrigger.TimeWindowTrigger__InvalidMoveBps.selector, 10_001));
-        trigger.setMoveBps(10_001);
+        vm.expectRevert(abi.encodeWithSelector(TimeWindowTrigger.TimeWindowTrigger__InvalidMoveBps.selector, 51));
+        trigger.setMoveBps(51);
         vm.expectRevert(
             abi.encodeWithSelector(TimeWindowTrigger.TimeWindowTrigger__InvalidMultiplier.selector, WAD - 1)
         );
