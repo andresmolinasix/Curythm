@@ -13,7 +13,8 @@ Placement of an oracle update (owner brief, H1):
   a second without a block lands in the next block; with 0.2 s blocks it lands in the first of the five blocks of
   that second, so swaps in the later blocks of that second come after it;
 * ``fields.timestamp`` stays the signed observation second (Binance bar-close second), always ≤ the block's
-  timestamp.
+  timestamp. ``place`` asserts what the real oracle (A1) checks, so a replay never contains an update it would
+  reject: ``block ts − timestamp ≤ MAX_UPDATE_AGE_S`` (60 s) and ``timestamp ≤ block ts + MAX_FUTURE_DRIFT_S``.
 
 Order: by block, then the tie rule between an update and the swaps of the same block, then ``logIndex`` for swaps and
 the update timestamp for updates. Tie rules: ``swaps-first`` (the swaps of that block execute before the update),
@@ -29,6 +30,8 @@ from .blocks import Timeline
 from .swaps import Swap
 
 TIE_RULES = ("auto", "swaps-first", "update-first")
+MAX_UPDATE_AGE_S = 60  # A1 maxUpdateAge default: the oracle rejects an update older than this at execution
+MAX_FUTURE_DRIFT_S = 1  # A1 maxFutureDrift default: the oracle rejects an update this far ahead of block.timestamp
 UPDATE_KIND, SWAP_KIND = "oracleUpdate", "swap"
 
 
@@ -108,7 +111,12 @@ def place(updates: Iterable[OracleUpdate], timeline: Timeline, latency_s: int) -
             raise ValueError(f"update timestamps not increasing: {u.timestamp} after {prev}")
         prev = u.timestamp
         b = timeline.first_block_at_or_after(effective_time(u, latency_s))
-        out.append(update_event(u, b, timeline.ts(b)))
+        bts = timeline.ts(b)
+        if bts - u.timestamp > MAX_UPDATE_AGE_S:
+            raise ValueError(f"update {u.timestamp} placed at block ts {bts}: older than maxUpdateAge")
+        if u.timestamp > bts + MAX_FUTURE_DRIFT_S:
+            raise ValueError(f"update {u.timestamp} placed at block ts {bts}: beyond maxFutureDrift")
+        out.append(update_event(u, b, bts))
     return out
 
 
