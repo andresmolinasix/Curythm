@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### D3 — beforeSwap pricing (fail-open)
+- D3: `CuratedHook._price`, shared by `beforeSwap` and `quoteFee`.
+  - The oracle `read()` goes through `SafeCall.staticcallExact` (oracleGas cap, exactly 192 bytes), followed by value checks: non-zero price and timestamp, sqrtPriceX96 within [MIN_SQRT_PRICE, MAX_SQRT_PRICE), direction ∈ {-1, 0, 1}, and ts ≤ now + `MAX_ORACLE_FUTURE_DRIFT` (5 s = A1 `MAX_MAX_FUTURE_DRIFT`; a timestamp up to 5 s ahead counts as age 0, and `now − ts` is never computed for ts > now).
+  - Surcharge paused → base fee, `SURCHARGE_PAUSED`. This takes precedence over the oracle outcomes; the oracle is still read and recorded.
+  - age > maxOracleAge → `ORACLE_STALE`.
+  - The trigger `multiplier()` goes through `SafeCall.staticcallExact` (triggerGas cap, exactly 32 bytes) with the pre-swap pool price, which is read from the PoolManager via StateLibrary (trusted caller, not through SafeCall; see NatSpec).
+  - fee = `FeeClamp.fee(baseFee, min(m, cap), cap, minFee, maxFee)`. Every failure falls back to the base fee; the only revert is `SafeCall__InsufficientGas` (T22).
+- D3: every `beforeSwap` writes the full pricing result (fee, multiplier, reason, oracle ok, oracle age, oracle price) to Solidity `transient` state, on every path including fail-open and paused. `_swapPricing()` reads it for D4's afterSwap.
+- D3: `CuratedHookFixtures`: the mock default config gets generous gas caps (50k / 50k / 150k), because the mocks keep unpacked state. `budgetHookConfig()` keeps the §12 budget caps for the real contracts.
+
+### D2 — liquidity gate
+- D2: `CuratedHook` liquidity gate. `beforeAddLiquidity` and `beforeRemoveLiquidity` revert `CuratedHook__NotStrategyManager(sender)` unless `sender` is the registered StrategyManager. The strategy calls the PoolManager itself inside its own unlock callback; routers and every third party are rejected (no third-party or JIT liquidity, ARCHITECTURE §3, §11). Donation stays ungated (no beforeDonate permission in v1; it can only add value to the strategy's position), as noted in NatSpec.
+- D2: `test/mocks/MockLiquidityStrategy.sol`, a shared StrategyManager stand-in that adds and removes liquidity through its own `unlockCallback` (PoolManager-only), settling and taking native ETH and USDC. `CuratedHookFixtures` registers it and seeds the pool through it (`strategyModifyLiquidity`).
+
+### D1 — CuratedHook skeleton
+- D1: `src/CuratedHook.sol` on OpenZeppelin `BaseHook` + `AccessControl`, implementing `ICuratedHook`:
+  - exactly the v1 permissions;
+  - constructor `(pm, admin, usdc, oracle, trigger, riskEngine, HookConfig)` with `usdc` immutable; zero addresses and invalid configs revert `CuratedHook__ParameterOutOfBounds`;
+  - views; `registerStrategyManager` (DEFAULT_ADMIN_ROLE, once, non-zero).
+  - `beforeInitialize`, admin-only init (owner decision 2026-12-03): the sender must hold DEFAULT_ADMIN_ROLE at the time, else OZ `AccessControlUnauthorizedAccount`. The whole PoolKey must match: currency0 = native ETH, currency1 = USDC and hooks = this (`ParameterOutOfBounds`), fee = DYNAMIC_FEE_FLAG (`NotDynamicFee`), tickSpacing = 60 (`InvalidTickSpacing`). A strategy must be registered (`StrategyNotRegistered`), and the hook binds one pool only (`PoolAlreadyBound`).
+  - `afterInitialize` binds the key and emits `PoolBound`.
+  - Setters with access control and events. Timelock (DEFAULT_ADMIN_ROLE): oracle, trigger, RiskEngine, config (FeeClamp config check plus oracleAlertAge < maxOracleAge), maxMultiplier in [1x, 2x], pause and unpause. Guardian: only lower k and only pause (`NotRiskReducing`).
+  - D2–D4 callbacks are stubs. `_price` returns the base fee at 1x and is shared by `beforeSwap` and `quoteFee`. No external calls yet; call-out targets and gas caps are already in place for SafeCall (D3/D4).
+- D1: `test/utils/CuratedHookFixtures.sol`, the lane D test base on T0.3 `Fixtures`: CuratedHook with mock trigger, RiskEngine and StrategyManager, the default `HookConfig` (ARCHITECTURE §12), the strategy registered before init.
+
 ### A3 — oracle gas profile
 - **A3 gas profile** (`design/gas.md`): `PriceOracle.read` and `update` on osaka and prague.
   - `read()`: 5,386 in-cap cold; 8,657 → 2,161 cold → warm from a contract. Recommendation for the owner: an
