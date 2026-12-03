@@ -43,9 +43,22 @@ def weekday(day: str) -> dict:
     return {"saturday": w == 5, "weekday": WEEKDAYS[w]}
 
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def display_path(path: str) -> str:
+    """Repo-relative for files inside the repo (committed fixtures carry no machine paths), else absolute."""
+    a = os.path.abspath(path)
+    try:
+        inside = os.path.commonpath([a, REPO_ROOT]) == REPO_ROOT
+    except ValueError:  # different drives
+        inside = False
+    return (os.path.relpath(a, REPO_ROOT) if inside else a).replace("\\", "/")
+
+
 def source_entry(path: str, role: str) -> dict:
     n, h = sha256_file(path)
-    return {"bytes": n, "path": os.path.abspath(path).replace("\\", "/"), "role": role, "sha256": h}
+    return {"bytes": n, "path": display_path(path), "role": role, "sha256": h}
 
 
 def dumps(obj) -> bytes:
