@@ -272,7 +272,7 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 | maxQueueDelay | 24 h | 1 h–7 d | Timelock |
 | max margin transfer | TBD (pilot) | per call | Timelock |
 | **Swap-path gas targets** | call-outs (oracle + trigger + RiskEngine) spend **≤ 60k** per swap; integrator margin **≤ 120k**; `recordSwap` **≤ 40k** (packed storage, no loops) | asserted by `test/gas/CallOutGas.t.sol` (`test_gas_beforeSwap_*`, `test_gas_afterSwap_*`); budget in `test/utils/GasBudget.sol` | Owner (raising a target needs a design note) |
-| oracleGas / triggerGas / riskGas | ≈ 2× measured in-cap cost (set in D5, confirmed in I5). Budget: 6k / 4k / 38k measured → caps 12k / 8k / 76k | Σ caps ≤ 96k, because margin = (Σ caps × 64/63 + 15k) × (64/63)⁴ ≤ 120k (≈ 119.8k at the budget caps) | Timelock |
+| oracleGas / triggerGas / riskGas | ≈ 2× measured in-cap cost (set in D5, confirmed in I5). Budget: 6k / 5.5k / 36.5k measured → caps 12k / 11k / 73k (owner, 2026-12-03: 1.5k moved from RiskEngine to the trigger for `CompositeTrigger`) | Σ caps ≤ 96k, because margin = (Σ caps × 64/63 + 15k) × (64/63)⁴ ≤ 120k (≈ 119.8k at the budget caps) | Timelock |
 | lending enabled | false | — | Timelock |
 | hedge band | 0.5 ETH per $10K | 0.5–1.0 | Timelock |
 | USDC buffer target | 15% of NAV | 10–20% | Timelock |

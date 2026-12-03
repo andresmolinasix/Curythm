@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Gas reallocation (owner decision 2026-12-03)
+- Trigger budget 4k → 5.5k (cap 11k), RiskEngine `recordSwap` 38k → 36.5k in-cap (cap 73k); oracle 6k unchanged. Sum 48k and caps 96k unchanged, so the integrator margin (≈ 119.9k) and spend target hold. Reason: `CompositeTrigger` with all rules on measures 5,083 in-cap; RiskEngine measures 28,047. `GasBudget.sol`, ARCHITECTURE §12, BACKLOG B1/B3/C2, review checklist.
+
 ### Trigger combination (owner decisions 2026-12-03)
 - `CounterMoveDiscount` discount bounded to [0.8, 1.0], default 1.0. `CompositeTrigger`: largest firing surcharge k, else the discount, else 1x; a surcharged swap is never discounted. ARCHITECTURE §5, BACKLOG B3.
 
