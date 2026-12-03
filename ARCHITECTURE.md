@@ -1,6 +1,8 @@
-# Curated Liquidity Hook — Architecture v1.2 (evidence-based)
+# Curated Liquidity Hook — Architecture v1.3 (evidence-based)
  
 > Proposed architecture for the Curated Route v1 (`research/curated_route_v1.md`). Every component is justified by a measured finding; every open question is a parameter or a pluggable module, never hard-coded. Status: **draft, pending the gates in §13**.
+>
+> **v1.3 changes (repo review):** fail-open made concrete (gas-capped `staticcall` + return-data checks, oracle read included, §5); σ_1h and r moved off-chain to the keeper/monitor (§2, §4, §8); oracle freshness defined against whole-second `block.timestamp` (§6); ERC-4626 `maxWithdraw`/`maxRedeem` limited by the buffer (§9).
 >
 > **v1.2 changes (simplified vault):** one vault, **ERC-4626 only** (USDC asset), **Market-neutral class only**; USDC deposits only; withdrawals in USDC from an idle buffer, with a simple keeper-processed queue when the buffer is short. The Yield class, ETH entry (ERC-7575), async standard (ERC-7540) and ERC-6909 internal claims move to v1.1+ (§9).
 >
@@ -70,7 +72,8 @@
 | **PriceOracle** | Price, timestamp, last-move record; freshness | On-chain, fed by updaters |
 | **StrategyManager** | Owns all positions; **RangePolicy** (re-centre); fallback pull/restore; NAV | On-chain |
 | **CuratedVault** | One ERC-4626 vault (USDC), Market-neutral; idle USDC buffer; withdrawal queue | On-chain |
-| **RiskEngine** | σ_fee, r, Δ_book, flagged/unflagged flow, kill-switch state | On-chain (hook library) |
+| **RiskEngine** | Cheap per-swap accumulators only: flagged/unflagged volume and fees, oracle age, Δ_book; kill-switch state | On-chain (hook library) |
+| **Monitor (off-chain)** | σ_1h, σ_fee,24h, r, markouts, kept share; drives fallback and kill criteria through keeper/guardian roles | Off-chain |
 | **Keepers** | Re-centre, hedge, fallback, monitoring | Off-chain |
 | **Reserve** | Perp margin; absorbs model-vs-actual differences | On-chain + venue |
 | **LendingAdapter** | Rehypothecation of idle capital | **Optional, off in v1** |
@@ -101,7 +104,7 @@
 | `beforeAddLiquidity` | **Revert unless `sender == StrategyManager`** (it calls the PoolManager inside its own unlock callback) |
 | `beforeRemoveLiquidity` | **Same gate** |
 | `beforeSwap` | Pricing (§5); fail-open; bounded gas |
-| `afterSwap` | Update flagged/unflagged volume and fees, oracle age; recompute Δ_book from the strategy's positions (few positions, no tick walk); emit `SwapClassified`; emit `HedgeIntent` if \|Δ − hedge\| > band; emit `OutOfRange` when the tick leaves the active band; emit `Alert` on staleness |
+| `afterSwap` | Fail-open, gas-capped. Update flagged/unflagged volume and fees, oracle age (no volatility math on-chain); recompute Δ_book from the strategy's positions (few positions, no tick walk); emit `SwapClassified`; emit `HedgeIntent` if \|Δ − hedge\| > band; emit `OutOfRange` when the tick leaves the active band; emit `Alert` on staleness |
  
 **Not in v1:** return-delta callbacks, JIT liquidity, custom curve, fee skimming. The hook never moves swappers' tokens.
  
@@ -110,13 +113,17 @@
 ## 5. Pricing (`beforeSwap`)
  
 ```
-o = oracle.read()                                    // price, ts, lastMove{ts, sign, sizeBps}
-if (now − o.ts > maxOracleAge) → return baseFee      // stale: fail-open; alert in afterSwap
-try trigger.multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o) returns (m)
-    fee = clamp(baseFee × m, minFee, maxFee)
-catch → fee = baseFee
+(ok, data) = oracle.staticcall{gas: ORACLE_GAS}(read)            // low-level, gas-capped
+if (!ok || data.length != ORACLE_RET_LEN) → return baseFee        // no code / revert / malformed
+o = decode(data)                                                  // price, ts, lastMove{ts, sign, sizeBps}
+if (block.timestamp − o.ts > maxOracleAge) → return baseFee       // stale
+(ok, data) = trigger.staticcall{gas: TRIGGER_GAS}(multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o))
+if (!ok || data.length != 32) → return baseFee
+fee = clamp(baseFee × decode(data), minFee, maxFee)
 return fee | OVERRIDE_FEE_FLAG
 ```
+ 
+Fail-open must cover every failure Solidity `try/catch` does not: a target with no code, malformed return data, and out-of-gas in the callee. Hence low-level `staticcall` with a gas cap and an exact return-length check, for the oracle as well as the trigger. Gas caps must leave enough for the hook to return (63/64 rule). The same pattern applies to every external call in `afterSwap`.
  
 Direction (token0 = ETH): after an **up-move**, ETH **buys** (`zeroForOne == false`) are surcharged; after a **down-move**, ETH **sells** (`zeroForOne == true`) are surcharged.
  
@@ -137,7 +144,7 @@ Triggers are swappable by governance without redeploying the pool. The StrategyM
 |---|---|
 | Price = Binance ETHUSDT ÷ smoothed USDCUSDT (proposal 001) | Unbiased USDC reference |
 | Last-move record: timestamp, sign, size of the latest > 5 bps 1 s move | `TimeWindowTrigger` |
-| Freshness ≤ 1 s; stale → base fee | 2 s late costs ~¼ of the edge |
+| Freshness ≤ 1 s against `block.timestamp` (whole seconds); stale → base fee | 2 s late costs ~¼ of the edge. Base runs 0.2 s blocks since 2026-11-05 and Unichain 1 s blocks, but timestamps are whole seconds, so in practice the update must land in the same second (ideally the same block, before the swap) |
 | Pushed every second by N-of-M signed updaters | A pull oracle fails: arbitrageurs won't post the price that surcharges them |
 | Updates ordered before swaps where possible (priority fees, several updaters, sub-block streams) | **Race risk**: a swap ordered before the update escapes the surcharge |
 | Per-update bounds; sanity check vs pool price | Bad-feed / manipulation protection |
@@ -167,7 +174,7 @@ The position must stay where trades happen. A band that the price has left earns
 | Element | v1 rule |
 |---|---|
 | Activation | Only via kill criteria (kept share of flagged volume < 50%, or flagged markout < 0 for 2 weeks), or the guardian |
-| Rule while active | Each hour: r = σ_1h / σ_fee,24h; r > θ_pull (0.5) → remove liquidity and hold tokens; r ≤ θ_pull → restore (re-centred) |
+| Rule while active | Each hour the **monitor (off-chain)** computes r = σ_1h / σ_fee,24h; r > θ_pull (0.5) → remove liquidity and hold tokens; r ≤ θ_pull → restore (re-centred) |
 | Where pulled capital goes | **Held in the StrategyManager as plain ETH/USDC** (no swap, no other pool). The perp hedge keeps Δ neutral without selling ETH |
 | Lending | `LendingAdapter` exists as an interface; **off in v1**. If enabled later: one blue-chip USDC market on the chain, capped, with instant-withdrawal liquidity checked before each deposit (restoring must never wait on lending utilization) |
 | Stable pools (e.g. USDC/USDT) | **Not used**: conversion costs both ways, it's a directional bet, and the hedge already neutralizes Δ |
@@ -185,7 +192,7 @@ The position must stay where trades happen. A band that the price has left earns
 | NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) − accrued costs. Deposits/withdrawals rejected if pool vs oracle deviation > bound |
 | Deposits | **USDC only**, synchronous (`deposit`/`mint`). Capital is added to the position at the next re-centre or in batches; the strategy builds the ETH side itself (external swap, slippage-bounded) |
 | USDC buffer | A target share of NAV kept idle in USDC (default 15%, range 10–20%) to pay withdrawals instantly |
-| Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them. Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1 |
+| Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them; `maxWithdraw`/`maxRedeem` report only what the buffer can pay now (ERC-4626 compliance). Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1 |
 | Slippage protection | Min-out checks in the router / front end (no ERC-5143) |
 | Inflation attack | Seeded dead shares at deployment (OZ virtual shares/offset) |
 | Cap | Deposit cap from the capacity gate (§13) |

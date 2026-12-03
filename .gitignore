@@ -27,3 +27,6 @@ coverage/
 # Python
 __pycache__/
 .venv/
+
+# Research inputs: local only, never committed (copied from the research workspace)
+/research/
