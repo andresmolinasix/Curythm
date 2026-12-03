@@ -1,0 +1,8 @@
+# Lane G keepers (Python 3.11). Versions used for G1.
+eth-account==0.14.0
+web3==7.16.0
+numpy==2.0.2
+pandas==2.2.3
+pyarrow  # fixtures verify / ci-hour read the research c1 parquet output
+pytest==9.2.0
+hypothesis==6.170.27
