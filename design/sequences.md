@@ -239,13 +239,13 @@ Checks: `pull()` reverts unless the fallback is active. `restore()` reverts in e
 
 Four **independent** flags in `GuardianC` (no ordering between them). Each has its own Route v1 §5 trigger and its own target. Setting one never changes another, except that `enterExit` also pauses deposits.
 
-| Flag | Trigger (monitor, Route v1 §5) | Tighten (GUARDIAN or MONITOR) → applied to | Relax (timelock only) |
+| Flag | Trigger (monitor, Route v1 §5) | Tighten (multisig or monitor; `enterExit` multisig only) → applied to | Relax (provenance: multisig if monitor-set, else timelock) |
 |---|---|---|---|
 | `surchargeMode` NORMAL → REDUCED | kept share of flagged volume < 75% for 2 weeks | `tightenSurcharge(REDUCED)` → `Hook.setMaxMultiplier(reducedMultiplierWad)` (1.5×) | `relaxSurcharge(NORMAL)` |
 | `surchargeMode` → OFF | kept share < 50% | `tightenSurcharge(OFF)` → `Hook.setSurchargePaused(true)` | `relaxSurcharge(REDUCED or NORMAL)` |
 | `fallbackActive` | flagged 60 s markout < 0 over 2 weeks; kept share < 50%; oracle age > 2 s sustained | `activateFallback` → `Strategy.setFallbackActive(true)` | `deactivateFallback` |
 | `depositsPaused` | rolling 30-day hedged P&L < 0 for 2 consecutive months | `pauseDeposits` → `Vault.setDepositsPaused(true)` | `unpauseDeposits` |
-| `exitMode` | rolling 90-day hedged P&L < 0, 95% CI excludes 0 | `enterExit` → `Strategy.setExitMode(true)` (pulls liquidity, blocks `restore`) + deposits paused; withdrawals stay open | `leaveExit` (deposits stay paused until `unpauseDeposits`) |
+| `exitMode` | rolling 90-day hedged P&L < 0, 95% CI excludes 0 | `enterExit` (multisig only) → `Strategy.setExitMode(true)` (pulls liquidity, blocks `restore`) + deposits paused; withdrawals stay open | `leaveExit`, timelock only (deposits stay paused until `unpauseDeposits`) |
 
 ```mermaid
 sequenceDiagram
@@ -258,11 +258,17 @@ sequenceDiagram
     G-->>M: SurchargeModeSet(NORMAL, REDUCED)
     M->>G: pauseDeposits(reason)
     G->>X: Vault.setDepositsPaused(true)  (surcharge mode unchanged)
-    TL->>G: unpauseDeposits(reason)
+    Note over G: setBy(DEPOSITS) = MONITOR
+    participant MS as Multisig
+    MS->>G: unpauseDeposits(reason)  (monitor-set: no timelock)
     G->>X: Vault.setDepositsPaused(false)
+    MS->>G: activateFallback(reason)
+    G->>X: Strategy.setFallbackActive(true)
+    TL->>G: deactivateFallback(reason)  (multisig-set: timelock only)
+    G->>X: Strategy.setFallbackActive(false)
 ```
 
-Checks: each flag changes only its own target. `tightenSurcharge` reverts `NotTightening` unless the mode goes up; `relaxSurcharge` reverts `NotRelaxing` unless it goes down. The guardian and monitor can't call any relax function (F3). The target's state equals the flag after every call (T21).
+Checks: each flag changes only its own target. `tightenSurcharge` reverts `NotTightening` unless the mode goes up; `relaxSurcharge` reverts `NotRelaxing` unless it goes down. Roles (owner, F1, 2026-12-03; design/roles.md, design/changes/F1.md): only the Guardian contract (`GuardianC`) holds GUARDIAN_ROLE on the hook, strategy and vault; the guardian multisig and the monitor hold roles on `GuardianC`. The monitor relaxes nothing and can't call `enterExit`; the multisig clears flags the monitor set without the timelock; flags the multisig set, and exit mode, relax only through the timelock; `setBy(flag)` gives the provenance; re-asserting a set flag reverts for everyone. Withdrawals are never role-pausable. The multisig can `revokeKeeper` (revoke only, never grant). The target's state equals the flag after every call (T21).
 
 ## S12 Parameter change through the timelock
 

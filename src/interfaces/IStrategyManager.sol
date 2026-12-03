@@ -146,13 +146,17 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     function payWithdrawal(address to, uint256 assets) external;
 
     // ------------------------------------------------------------------ governance
-    /// @notice Guardian may activate (true); only the timelock may deactivate (false).
+    /// @notice Guardian may activate (true). Deactivate (false): the timelock, or the Guardian contract when its
+    ///         provenance rules allow (design/changes/F1.md).
     function setFallbackActive(bool active) external;
-    /// @notice Guardian may enter (true: pull, block restore); only the timelock may leave (false).
+    /// @notice Guardian may enter (true: pull, block restore); only the timelock may leave (false). Withdrawals stay open.
     function setExitMode(bool exitMode_) external;
     function setVenueDepositAddress(address venueDepositAddress_) external; // timelock
     function setMaxMarginTransfer(uint256 maxMarginTransferUsdc_) external; // timelock
     function setRangeConfig(RangeConfig calldata config) external; // timelock, bounds in code
     function setSwapAdapter(ISwapAdapter adapter) external; // timelock
     function setLendingAdapter(ILendingAdapter adapter, bool enabled) external; // timelock; enabled = false in v1
+    /// @notice GUARDIAN_ROLE (the Guardian contract) only: revoke KEEPER_ROLE from `keeper`. Revoke only; granting
+    ///         KEEPER_ROLE stays with DEFAULT_ADMIN_ROLE (timelock), which remains the role's admin.
+    function revokeKeeper(address keeper) external;
 }

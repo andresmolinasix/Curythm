@@ -95,4 +95,16 @@ contract MockGuardian is IGuardian {
     function normalMode() external pure returns (uint8) {
         return SURCHARGE_MODE_NORMAL;
     }
+
+    // ------------------------------------------------------------------ provenance and keepers (F1, design/changes/F1.md)
+    /// @dev The mock tracks no provenance: every valid flag reports SET_BY_NONE (0). Lane F's Guardian implements it.
+    function setBy(uint8 flag) external pure returns (uint8) {
+        if (flag == 0 || flag > 5) revert Guardian__InvalidFlag(flag);
+        return 0;
+    }
+
+    /// @dev No targets wired in the mock: only the event.
+    function revokeKeeper(address keeper, bytes32 reason) external {
+        emit KeeperRevoked(keeper, msg.sender, reason);
+    }
 }
