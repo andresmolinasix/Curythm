@@ -141,8 +141,8 @@ Direction (token0 = ETH): after an **up-move**, ETH **buys** (`zeroForOne == fal
 |---|---|---|
 | `TimeWindowTrigger` | m = k if a > `moveBps` move happened within `W` s and the swap trades in its direction | **Default** (W = 12 s, moveBps = 5, k = 2.0) |
 | `GapTrigger` | x = signed (pool pre-swap price vs oracle) − baseFee; m = k if x > δ | **Becomes default if the time window fails the strategic-response test** and its pre-registered test passes |
-| `CounterMoveDiscount` | m < 1 for swaps against a recent move | Exploratory; off |
-| `CompositeTrigger` | Combination of the above | Later |
+| `CounterMoveDiscount` | m < 1 for swaps against a recent move; discount ∈ [0.8, 1.0], default 1.0 (owner, 2026-12-03); the hook's minFee clamp still applies | Exploratory; off |
+| `CompositeTrigger` | Combination of the above, evaluated in one contract (no child calls): if any enabled surcharge rule fires → the largest k; else if the discount fires → the discount; else 1x. A surcharged swap is never discounted (owner, 2026-12-03) | Later |
  
 Triggers are swappable by governance without redeploying the pool. The StrategyManager's own swaps never go through this pool (§7).
  

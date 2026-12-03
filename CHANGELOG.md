@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Trigger combination (owner decisions 2026-12-03)
+- `CounterMoveDiscount` discount bounded to [0.8, 1.0], default 1.0. `CompositeTrigger`: largest firing surcharge k, else the discount, else 1x; a surcharged swap is never discounted. ARCHITECTURE §5, BACKLOG B3.
+
 ### Oracle alert age bound (owner decision 2026-12-03)
 - Invariant heartbeat < `oracleAlertAge` < `maxOracleAge` (300 < 330 < 360 today). On-chain: hook `setConfig`, RiskEngine setter and `bind` (via `hook.config()`) enforce `oracleAlertAge < maxOracleAge`. The lower bound and RiskEngine == hook are asserted in D5 tests and the deploy/parameter-change scripts (I2). ARCHITECTURE §12, BACKLOG C2/D5/I2.
 
