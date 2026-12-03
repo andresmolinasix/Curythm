@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### A3 — oracle gas profile
+- **A3 gas profile** (`design/gas.md`): `PriceOracle.read` and `update` on osaka and prague.
+  - `read()`: 5,386 in-cap cold; 8,657 → 2,161 cold → warm from a contract. Recommendation for the owner: an
+    `oracleGas` cap of ≈ 10.8k. The 12k cap in ARCHITECTURE §12 stands until the owner decides.
+  - `update()` real Anvil receipts: 57,642 (2-of-3, steady state), 90,855 (first update), ≈ +7.4k per extra
+    signature, 54,854 for a heartbeat at an unchanged price. Osaka and prague give the same gas.
+  - L1 data-fee estimate from Base `GasPriceOracle.getL1Fee` (formula, snapshot block 65,706,700): 2.01e-8 ETH per
+    2-of-3 push.
+  - Cost per day, quorum 2, final push rule (signal + deviation 10 bps + heartbeat 300 s, G1's counts at 87dffd5:
+    2,419 / 725 pushes): $1.51 / $4.84 (high day), $0.45 / $1.45 (median day), at p50 / p90 priority fee with G1's
+    snapshot, with the L1 fee shown separately.
+  - Corrects the A1 report: forge runs with `isolate = true`, so in-test `update()` numbers are full isolated-transaction
+    gas, 3.3–4.4k above real receipts (receipt-vs-test table in `design/gas.md` §3).
+- `test/gas/PriceOracleGasProfile.t.sol`: `test_gas_update_{first,signal,deviation,heartbeat,recovery,n1..n5}` and
+  `test_gas_read_coldAndWarm`. They are regression guards (≤ A3 baseline + 10%) and also assert that the EIP-7623 floor
+  doesn't bind.
+- `script/OracleGasProfile.s.sol`: manual Anvil receipt profile (not run by CI).
+
 ### A1 PriceOracle
 - **A1 PriceOracle** (`src/PriceOracle.sol`): N-of-M EIP-712 signed push oracle implementing `IPriceOracle`.
   - Typed data per `design/changes/G1-oracle-typed-data.md`: domain `CuratedPriceOracle` / `1`, narrow types, every value range-checked before hashing.
