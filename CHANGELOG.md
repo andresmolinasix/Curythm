@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Oracle alert age bound (owner decision 2026-12-03)
+- Invariant heartbeat < `oracleAlertAge` < `maxOracleAge` (300 < 330 < 360 today). On-chain: hook `setConfig`, RiskEngine setter and `bind` (via `hook.config()`) enforce `oracleAlertAge < maxOracleAge`. The lower bound and RiskEngine == hook are asserted in D5 tests and the deploy/parameter-change scripts (I2). ARCHITECTURE §12, BACKLOG C2/D5/I2.
+
 ### CI
 - `coverage` profile without the v4-core compilation restrictions; the CI coverage job uses it. Before this, any `src/` file importing v4-core (FullMath, TickMath, …) reported 0 hits on executed lines. Found by lane B (B2).
 
