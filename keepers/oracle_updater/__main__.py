@@ -113,6 +113,7 @@ def main(argv=None) -> int:
         "max_abs_change_bps": round(policy.max_abs_change_bps, 2),
         "over_bound": policy.over_bound,
         "gaps": st.gaps,
+        "size_clamped_alerts": st.clamped,
     }
     if st.gas:
         summary |= {"gas_min": min(st.gas), "gas_max": max(st.gas), "gas_mean": round(sum(st.gas) / len(st.gas))}

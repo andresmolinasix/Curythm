@@ -12,7 +12,8 @@ Rule (research ``curated/c1_reference.py``, approved in proposal 001):
 * A "move" is a second whose ETHUSDT 1 s log return ``r = ln(close_ts / close_prev)`` satisfies ``|r| > MOVE_BPS``
   (5 bps, strict). ``lastMove`` is the latest move: ``timestamp = ts``, ``direction = sign(r)`` (+1 = ETH up in USD
   terms), ``sizeBps = ceil(|r| * 1e4)`` (so that ``sizeBps > m`` ⇔ ``|r| > m`` bps for a
-  whole-number ``m``; review checklist §2). The move is measured on ETHUSDT, not on ``pref``.
+  whole-number ``m``; review checklist §2), **clamped to 65,535** (``uint16``) with the true direction and an alert
+  (``design/lastmove_spec.md`` §5: the updater never refuses to push). The move is measured on ETHUSDT, not on ``pref``.
 
 On-chain encoding (``IPriceOracle``; pool token0 = ETH 18 dec, token1 = USDC 6 dec):
 
@@ -26,6 +27,7 @@ what the updater runs live and in replay) and ``reference_frame`` (vectorised, f
 from __future__ import annotations
 
 import bisect
+import logging
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -34,6 +36,16 @@ from decimal import Decimal
 WINDOW = 60  # USDCUSDT median window, in 1 s samples (proposal 001: 1 min)
 MOVE_BPS = 5.0  # a "CEX move" is |1 s ETHUSDT log return| > 5 bps (strict)
 MOVE_THRESHOLD = MOVE_BPS / 1e4  # same float the research compares against
+MAX_SIZE_BPS = 2**16 - 1  # LastMove.sizeBps is uint16 on chain (lastmove_spec §5)
+
+log = logging.getLogger(__name__)
+
+
+def size_bps(abs_r: float) -> tuple[int, int | None]:
+    """``(sizeBps, clampedFrom)``: ``ceil(|r| × 1e4)`` clamped to 65,535. ``clampedFrom`` is the unclamped value when
+    the clamp applied, else None. The trigger's decision is unchanged because ``moveBps ≤ 50 < 65,535``."""
+    raw = int(math.ceil(abs_r * 1e4))
+    return (MAX_SIZE_BPS, raw) if raw > MAX_SIZE_BPS else (raw, None)
 
 PRICE_SCALE = 10**18
 CLOSE_DECIMALS = 8  # Binance spot klines carry 8 decimals
@@ -75,7 +87,7 @@ def price_from_sqrt(sqrt_x96: int) -> int:
 class LastMove:
     timestamp: int = 0  # ts of the move second; 0 = none recorded
     direction: int = 0  # +1 up, -1 down, 0 none
-    size_bps: int = 0  # ceil(|r| × 1e4)
+    size_bps: int = 0  # ceil(|r| × 1e4), clamped to MAX_SIZE_BPS
 
 
 @dataclass(frozen=True)
@@ -90,6 +102,7 @@ class Observation:
     sqrt_price_x96: int
     last_move: LastMove
     is_move: bool  # this second is itself a move
+    clamped_from: int | None = None  # unclamped sizeBps when this second's move was clamped (alert)
 
 
 class ReferenceState:
@@ -108,6 +121,7 @@ class ReferenceState:
         self._prev_eth: float | None = None
         self.last_move = LastMove()
         self.gaps = 0
+        self.clamped = 0  # alert count: moves whose sizeBps was clamped to MAX_SIZE_BPS
 
     def _median_e8(self) -> tuple[int, int]:
         """(numerator 1e8, denominator) of the window median, exact."""
@@ -139,21 +153,25 @@ class ReferenceState:
         else:
             u = (s[n // 2 - 1] / _CLOSE_SCALE + s[n // 2] / _CLOSE_SCALE) / 2
 
-        is_move = False
+        is_move, clamped_from = False, None
         if self._prev_eth is not None:
             r = math.log(eth / self._prev_eth)
             if abs(r) > self.move_threshold:
                 is_move = True
-                self.last_move = LastMove(ts, 1 if r > 0 else -1, int(math.ceil(abs(r) * 1e4)))
+                size, clamped_from = size_bps(abs(r))
+                if clamped_from is not None:
+                    self.clamped += 1
+                    log.warning("ALERT lastMove sizeBps clamped: ts=%d ceil|r|=%d bps -> %d", ts, clamped_from, size)
+                self.last_move = LastMove(ts, 1 if r > 0 else -1, size)
         self._prev_ts, self._prev_eth = ts, eth
 
         price = price_wad(eth_e8, num, den)
-        return Observation(ts, eth, u, eth / u, price, sqrt_price_x96(price), self.last_move, is_move)
+        return Observation(ts, eth, u, eth / u, price, sqrt_price_x96(price), self.last_move, is_move, clamped_from)
 
 
 def reference_frame(ts, eth, usdc, window: int = WINDOW, move_threshold: float = MOVE_THRESHOLD):
     """Vectorised reference over aligned arrays (float closes). Returns a DataFrame with the research columns
-    ``ts, eth, u, pref, last_move_ts, last_move_sign`` plus ``last_move_size_bps``. ``last_move_ts = -1`` and sign 0
+    ``ts, eth, u, pref, last_move_ts, last_move_sign`` plus ``last_move_size_bps`` (clamped like ``size_bps``). ``last_move_ts = -1`` and sign 0
     before the first move, as in the research output."""
     import numpy as np
     import pandas as pd
@@ -175,6 +193,6 @@ def reference_frame(ts, eth, usdc, window: int = WINDOW, move_threshold: float =
             "pref": eth / u,
             "last_move_ts": np.where(has, ts[j], -1),
             "last_move_sign": np.where(has, np.sign(r[j]), 0).astype("int8"),
-            "last_move_size_bps": np.where(has, np.ceil(np.abs(r[j]) * 1e4), 0).astype("int64"),
+            "last_move_size_bps": np.where(has, np.minimum(np.ceil(np.abs(r[j]) * 1e4), MAX_SIZE_BPS), 0).astype("int64"),
         }
     )

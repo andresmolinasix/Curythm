@@ -9,6 +9,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from keepers.oracle_updater.reference import (
+    MAX_SIZE_BPS,
     MOVE_THRESHOLD,
     WINDOW,
     LastMove,
@@ -17,8 +18,10 @@ from keepers.oracle_updater.reference import (
     price_from_sqrt,
     price_wad,
     reference_frame,
+    size_bps,
     sqrt_price_x96,
 )
+from keepers.oracle_updater.typed_data import PriceUpdate
 
 
 def fmt8(x_e8: int) -> str:
@@ -145,6 +148,39 @@ def test_size_bps_ceil_matches_strict_threshold(step):
     size = abs(math.log(o.eth / 1000.0)) * 1e4
     assert o.last_move.size_bps == math.ceil(size)
     assert (o.last_move.size_bps > 5) == (size > 5)
+
+
+# ------------------------------------------------------------------ sizeBps clamp (lastmove_spec §5)
+
+
+def test_size_bps_clamp_boundaries():
+    assert MAX_SIZE_BPS == 65_535
+    assert size_bps(6.5534) == (65_534, None)
+    assert size_bps(6.55349) == (65_535, None)  # ceil → exactly the max: not clamped
+    assert size_bps(6.55351) == (65_535, 65_536)  # ceil → 65,536: clamped
+    assert size_bps(13.8155) == (65_535, 138_155)  # huge move
+
+
+@pytest.mark.parametrize("before,after,direction", [("1.00000000", "1000000.00000000", 1), ("1000000.00000000", "1.00000000", -1)])
+def test_huge_move_is_clamped_with_true_direction_and_alert(before, after, direction, caplog):
+    r = ReferenceState()
+    r.update(1, before, "1")
+    with caplog.at_level("WARNING"):
+        o = r.update(2, after, "1")
+    assert o.is_move and o.last_move == LastMove(2, direction, 65_535)
+    assert o.clamped_from == math.ceil(abs(math.log(o.eth / float(before))) * 1e4) > 65_535
+    assert r.clamped == 1 and "clamped" in caplog.text
+    # the clamped record still encodes on chain (the updater never refuses to push)
+    PriceUpdate.from_observation(o)
+    df = reference_frame([1, 2], [float(before), float(after)], [1.0, 1.0])
+    assert df.last_move_size_bps.tolist() == [0, 65_535]
+
+
+def test_typed_data_still_rejects_out_of_range_size():
+    """Backstop: a hand-built update above uint16 is still refused before signing."""
+    with pytest.raises(ValueError):
+        PriceUpdate(3000 * 10**18, 1, 10, LastMove(10, 1, 65_536))
+    PriceUpdate(3000 * 10**18, 1, 10, LastMove(10, 1, 65_535))
 
 
 def test_threshold_constant_matches_research():
