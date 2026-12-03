@@ -1,0 +1,274 @@
+# Curated Liquidity Hook — Architecture v1.2 (evidence-based)
+ 
+> Proposed architecture for the Curated Route v1 (`research/curated_route_v1.md`). Every component is justified by a measured finding; every open question is a parameter or a pluggable module, never hard-coded. Status: **draft, pending the gates in §13**.
+>
+> **v1.2 changes (simplified vault):** one vault, **ERC-4626 only** (USDC asset), **Market-neutral class only**; USDC deposits only; withdrawals in USDC from an idle buffer, with a simple keeper-processed queue when the buffer is short. The Yield class, ETH entry (ERC-7575), async standard (ERC-7540) and ERC-6909 internal claims move to v1.1+ (§9).
+>
+> **v1.1 changes:** range management (re-centring) is a first-class, always-on module (§7); lending is optional and **off in v1** (§8); no stable-pool destination; vault accounting and withdrawals specified (§9); pool-depth bootstrapping added as a gate (§12). All money figures are per $10K of LP capital in range, a normalization unit (Greeks scale linearly with capital).
+ 
+---
+ 
+## 1. What the evidence fixes
+ 
+| Finding (source) | Architectural consequence |
+|---|---|
+| Passive LPs lose to **latency arbitrage against a stale quote**; drift after 12 s ≈ 0 (Step 4 §4) | Defense = **pricing in `beforeSwap` from a fast CEX price signal**, not trader identity or size |
+| **Direction is decisive**: with-move −5.8 / −8.8 bps, against-move +9.4 / +7.5 bps (Step 4 §1) | Surcharge is **directional**; counter-move flow keeps the base fee |
+| **Sender classes don't persist**; 68–89% of volume via public routers (Step 4 §6) | **Sender-blind** pricing |
+| Profit comes from the **surcharge on 0.30%**; tier switching loses (Task 3c); 0.05% + surcharge negative | **One pool, 0.30% base fee**; no multi-pool allocation |
+| A position outside its range earns nothing and holds 100% of one token | **Re-centring is always on** (§7) |
+| Regime pull removes losses but never creates profit; not selected when the surcharge works (Step 6) | Pull = **fallback mode** only |
+| Range width changes the size of results, not their sign (README §5.3) | Fixed range width in v1 |
+| Mode B perp hedge removes 98% of daily variance (Step 6) | **One Market-neutral vault** (the route's designed product); options out of v1 |
+| Oracle 1 s late: small cost; 2 s late: ~¼ of the edge (Step 6) | **Oracle freshness ≤ 1 s**; stale → base fee |
+| Recapture ρ assumed, low confidence | Event hook point only; module in v2 |
+| A hook can't move other LPs' positions (README §7.6) | **All liquidity owned by the strategy**; add/remove gated |
+ 
+---
+ 
+## 2. Components
+ 
+```
+                 ┌───────────── GOVERNANCE ──────────────┐
+                 │ Timelock (parameters) · Guardian       │
+                 │ (risk-reducing only: pause, k↓, pull)  │
+                 └───────────────┬────────────────────────┘
+                                 │
+   LPs ─USDC deposit/redeem─▶ CuratedVault (ERC-4626,       ┌── Oracle updaters (N-of-M, ≤1 s)
+                              Market-neutral, USDC buffer   │   Binance ETHUSDT ÷ USDCUSDT
+                              + withdrawal queue) ──┐       │   + last-move record
+                                                    ▼       ▼
+                            ┌──────────────────────┐  ┌─────────────┐
+                            │ StrategyManager       │◀▶│ PriceOracle │
+                            │  · owns positions     │  └──────┬──────┘
+                            │  · RangePolicy (§7)   │         │ read
+                            │  · Fallback (pull)    │         ▼
+                            └───────┬──────────────┘  ┌───────────────────────────────┐
+                                    │ add/remove      │ CuratedHook                   │
+                                    │ (only caller)   │  beforeSwap → ToxicityTrigger │
+                                    ▼                 │  afterSwap  → RiskEngine      │
+                          ┌───────────────────┐ cb    │  gates add/remove liquidity   │
+                          │ Uniswap v4 pool   │◀─────▶│                               │
+                          │ ETH/USDC 0.30%    │       └───────────────┬───────────────┘
+                          │ dynamic-fee flag  │                       │ events
+                          └───────────────────┘                       ▼
+                    ┌────────────────────── KEEPERS (off-chain) ──────────────────────┐
+                    │ Range keeper   (each minute: re-centre when out of range)        │
+                    │ Hedge keeper   (Hyperliquid perp, reports fills on-chain)        │
+                    │ Regime keeper  (FALLBACK ONLY: hourly r check, pull/restore)     │
+                    │ Monitor        (markouts, kept share, kill criteria)             │
+                    └───────────────────────────────┬──────────────────────────────────┘
+                                                    ▼
+                                         Reserve (margin, first loss)
+              [LendingAdapter: optional, off in v1]
+```
+ 
+| Component | Responsibility | Where |
+|---|---|---|
+| **CuratedHook** | Fee per swap (via trigger); liquidity gate; risk accumulators; events | On-chain |
+| **ToxicityTrigger** (pluggable) | Fee multiplier for a swap given oracle + pool state | On-chain |
+| **PriceOracle** | Price, timestamp, last-move record; freshness | On-chain, fed by updaters |
+| **StrategyManager** | Owns all positions; **RangePolicy** (re-centre); fallback pull/restore; NAV | On-chain |
+| **CuratedVault** | One ERC-4626 vault (USDC), Market-neutral; idle USDC buffer; withdrawal queue | On-chain |
+| **RiskEngine** | σ_fee, r, Δ_book, flagged/unflagged flow, kill-switch state | On-chain (hook library) |
+| **Keepers** | Re-centre, hedge, fallback, monitoring | Off-chain |
+| **Reserve** | Perp margin; absorbs model-vs-actual differences | On-chain + venue |
+| **LendingAdapter** | Rehypothecation of idle capital | **Optional, off in v1** |
+| **Governance** | Timelock; guardian for risk-reducing actions | On-chain |
+ 
+---
+ 
+## 3. The pool
+ 
+| Item | Value | Evidence |
+|---|---|---|
+| Pair | native ETH / USDC (token0 = ETH) | Inventory |
+| Fee | Dynamic-fee flag (0x800000); base LP fee **3000 pips** | Route v1 layer 1 |
+| Tick spacing | 60 | Standard for 0.30% |
+| Hook | CuratedHook (fixed at initialization) | v4 constraint |
+| Liquidity | **Only the StrategyManager**; the pool's depth = vault TVL in range | Gate (§4) |
+| Chain | **Open**: Base (backtested) or Unichain (low confidence) | Route v1 §7.4 |
+| Protocol fee | Chain-dependent (Base: 500 pips on 0.30% since 2026-07-27); part of the taker's cost | Inventory |
+ 
+---
+ 
+## 4. Hook callbacks (v1)
+ 
+| Callback | Logic |
+|---|---|
+| `beforeInitialize` | Require dynamic-fee flag, tickSpacing = 60, a registered StrategyManager |
+| `afterInitialize` | Init accumulators; bind oracle and trigger |
+| `beforeAddLiquidity` | **Revert unless `sender == StrategyManager`** (it calls the PoolManager inside its own unlock callback) |
+| `beforeRemoveLiquidity` | **Same gate** |
+| `beforeSwap` | Pricing (§5); fail-open; bounded gas |
+| `afterSwap` | Update flagged/unflagged volume and fees, oracle age; recompute Δ_book from the strategy's positions (few positions, no tick walk); emit `SwapClassified`; emit `HedgeIntent` if \|Δ − hedge\| > band; emit `OutOfRange` when the tick leaves the active band; emit `Alert` on staleness |
+ 
+**Not in v1:** return-delta callbacks, JIT liquidity, custom curve, fee skimming. The hook never moves swappers' tokens.
+ 
+---
+ 
+## 5. Pricing (`beforeSwap`)
+ 
+```
+o = oracle.read()                                    // price, ts, lastMove{ts, sign, sizeBps}
+if (now − o.ts > maxOracleAge) → return baseFee      // stale: fail-open; alert in afterSwap
+try trigger.multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o) returns (m)
+    fee = clamp(baseFee × m, minFee, maxFee)
+catch → fee = baseFee
+return fee | OVERRIDE_FEE_FLAG
+```
+ 
+Direction (token0 = ETH): after an **up-move**, ETH **buys** (`zeroForOne == false`) are surcharged; after a **down-move**, ETH **sells** (`zeroForOne == true`) are surcharged.
+ 
+| Trigger module | Rule | Status |
+|---|---|---|
+| `TimeWindowTrigger` | m = k if a > `moveBps` move happened within `W` s and the swap trades in its direction | **Default** (W = 12 s, moveBps = 5, k = 2.0) |
+| `GapTrigger` | x = signed (pool pre-swap price vs oracle) − baseFee; m = k if x > δ | **Becomes default if the time window fails the strategic-response test** and its pre-registered test passes |
+| `CounterMoveDiscount` | m < 1 for swaps against a recent move | Exploratory; off |
+| `CompositeTrigger` | Combination of the above | Later |
+ 
+Triggers are swappable by governance without redeploying the pool. The StrategyManager's own swaps never go through this pool (§7).
+ 
+---
+ 
+## 6. Oracle (the critical dependency)
+ 
+| Requirement | Why |
+|---|---|
+| Price = Binance ETHUSDT ÷ smoothed USDCUSDT (proposal 001) | Unbiased USDC reference |
+| Last-move record: timestamp, sign, size of the latest > 5 bps 1 s move | `TimeWindowTrigger` |
+| Freshness ≤ 1 s; stale → base fee | 2 s late costs ~¼ of the edge |
+| Pushed every second by N-of-M signed updaters | A pull oracle fails: arbitrageurs won't post the price that surcharges them |
+| Updates ordered before swaps where possible (priority fees, several updaters, sub-block streams) | **Race risk**: a swap ordered before the update escapes the surcharge |
+| Per-update bounds; sanity check vs pool price | Bad-feed / manipulation protection |
+ 
+Operating cost (≈ 86,400 updates/day) to be measured on the target chain.
+ 
+---
+ 
+## 7. Range management (always on)
+ 
+The position must stay where trades happen. A band that the price has left earns nothing and holds 100% of one token (e.g. a 3,500–4,000 band with ETH at $1,670 is all ETH, Δ at its maximum, zero fees).
+ 
+| Element | v1 rule |
+|---|---|
+| **Width** | Fixed shape (README §12.3 range shape, ≈ −4.6% / +4.3% around the price); a parameter |
+| **Re-centre trigger** | Price outside the band, or within `edgeBuffer` of an edge for `T_edge` minutes (hysteresis avoids churn) |
+| **Check frequency** | Every minute (range keeper); `OutOfRange` event from `afterSwap` as a wake-up |
+| **Method A (default): rebalance swap** | Remove liquidity → swap the token imbalance **on an external venue** (other pools / aggregator), never in the strategy's own pool → re-add centred. Slippage bound, private submission (anti-sandwich). Cost in the backtest: 6.25 bps on the imbalance |
+| **Method B (cheaper, to test): one-sided re-centre** | Re-add the surplus token as a one-sided band just beyond the price, so organic flow converts it while paying fees; no swap cost, slower |
+| **Hedge coupling** | Re-centring changes Δ (back to ≈ 50/50) → emit `HedgeIntent` right after |
+| **Volatility interaction** | In volatile hours re-centring is more frequent; that cost is part of the route's P&L, and the fallback (§8) caps it |
+ 
+---
+ 
+## 8. Fallback mode (pull) and idle capital
+ 
+| Element | v1 rule |
+|---|---|
+| Activation | Only via kill criteria (kept share of flagged volume < 50%, or flagged markout < 0 for 2 weeks), or the guardian |
+| Rule while active | Each hour: r = σ_1h / σ_fee,24h; r > θ_pull (0.5) → remove liquidity and hold tokens; r ≤ θ_pull → restore (re-centred) |
+| Where pulled capital goes | **Held in the StrategyManager as plain ETH/USDC** (no swap, no other pool). The perp hedge keeps Δ neutral without selling ETH |
+| Lending | `LendingAdapter` exists as an interface; **off in v1**. If enabled later: one blue-chip USDC market on the chain, capped, with instant-withdrawal liquidity checked before each deposit (restoring must never wait on lending utilization) |
+| Stable pools (e.g. USDC/USDT) | **Not used**: conversion costs both ways, it's a directional bet, and the hedge already neutralizes Δ |
+ 
+---
+ 
+## 9. Vaults and accounting
+ 
+**Principle:** one standard per job, nothing extra in v1.
+ 
+| Item | v1 rule |
+|---|---|
+| Standard | **ERC-4626 only** (OpenZeppelin implementation), asset = USDC |
+| Share class | **One: Market-neutral** (LP position + perp hedge). The Yield class is the same contract without the hedge (v1.1+) |
+| NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) − accrued costs. Deposits/withdrawals rejected if pool vs oracle deviation > bound |
+| Deposits | **USDC only**, synchronous (`deposit`/`mint`). Capital is added to the position at the next re-centre or in batches; the strategy builds the ETH side itself (external swap, slippage-bounded) |
+| USDC buffer | A target share of NAV kept idle in USDC (default 15%, range 10–20%) to pay withdrawals instantly |
+| Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them. Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1 |
+| Slippage protection | Min-out checks in the router / front end (no ERC-5143) |
+| Inflation attack | Seeded dead shares at deployment (OZ virtual shares/offset) |
+| Cap | Deposit cap from the capacity gate (§13) |
+| Invariant | Vault NAV = strategy NAV; rounding always favors the vault |
+ 
+**Deferred to v1.1+ (add only when needed):**
+ 
+| Addition | Trigger to add it |
+|---|---|
+| Yield class (unhedged) | Demand for ETH-exposed capital after the pilot |
+| ERC-7540 async (+ ERC-7887 cancel) | The custom queue grows complex, or integrators require the standard |
+| ERC-7575 (ETH entry, multi-asset) | Users want to deposit ETH directly |
+| ERC-6909 internal claims in the PoolManager | Re-centring gas becomes a noticeable share of P&L |
+| In-kind (ETH + USDC) redemption | Large holders prefer avoiding swap costs |
+ 
+---
+ 
+## 10. Hedge (Mode B)
+ 
+- One perp position on Hyperliquid for the vault's Δ; band 0.5 ETH per $10K.
+- Keeper executes; fills reported on-chain (signed, bounded); hedge equity enters vault NAV.
+- Queued withdrawals: the keeper reduces the hedge first, then the position, then processes the queue.
+- Margin funded by the **Reserve**; top-up rule README §11 F5.
+- Trust disclosure: the venue account is operated off-chain in v1. v2 option: HyperEVM + CoreWriter.
+ 
+---
+ 
+## 11. Safety, kill switches and governance
+ 
+| Layer | Mechanism |
+|---|---|
+| Fail-open | Trigger/oracle error → base fee; user swaps never revert because of the hook |
+| On-chain | Stale oracle → base fee; guardian may pause the surcharge, lower k, activate fallback (risk-reducing only) |
+| Off-chain monitor → governance | Route v1 §5: kept share < 75% → k = 1.5; < 50% → surcharge off + fallback; flagged markout < 0 → fallback; rolling P&L thresholds → pause deposits / exit |
+| Parameters | Timelock; bounds enforced in code |
+| Liquidity gate | Only the StrategyManager adds/removes → no third-party JIT |
+ 
+Threat model (`design/threat_model.md`): oracle staleness/manipulation and ordering race; timing games (waiting out W); sandwiching re-centring swaps; NAV manipulation via pool price; keeper failure; venue failure / margin call; governance abuse; depth too low to attract routed flow.
+ 
+---
+ 
+## 12. Parameters (defaults from Route v1)
+ 
+| Parameter | Default | Range / rule | Changed by |
+|---|---|---|---|
+| baseFee | 3000 pips | fixed per pool (v1) | — |
+| trigger | TimeWindowTrigger | {TimeWindow, Gap, Composite} | Timelock |
+| W / moveBps | 12 s / 5 bps | W ∈ {1, 2, 5, 12} | Timelock |
+| k | 2.0 | 1.0–2.0 (k > 2 needs a proposal) | Timelock; guardian may lower |
+| δ (Gap) | TBD (pre-registration) | — | Timelock |
+| maxOracleAge | 1 s alert / 2 s hard | — | Timelock |
+| range width | §12.3 shape (≈ −4.6% / +4.3%) | — | Timelock |
+| edgeBuffer / T_edge | TBD (backtest) | — | Timelock |
+| re-centre method | A (external swap) | {A, B} | Timelock |
+| θ_pull | 0.5 | fallback only | Timelock |
+| fallback active | false | via kill criteria / guardian | Guardian, Timelock |
+| lending enabled | false | — | Timelock |
+| hedge band | 0.5 ETH per $10K | 0.5–1.0 | Timelock |
+| USDC buffer target | 15% of NAV | 10–20% | Timelock |
+| deposit cap | **TBD (capacity gate)** | — | Timelock |
+ 
+---
+ 
+## 13. Gates before the design is final
+ 
+| Gate | Decides | If it fails |
+|---|---|---|
+| **Strategic-response test** (arbitrageurs wait out W) | Default trigger | `GapTrigger` default (if its test passes), else fallback + hedge with lower expectations |
+| **Capacity analysis** | Deposit cap, pilot size | Cap TVL where the per-$10K return stays positive |
+| **Depth bootstrapping** | Whether routers send enough flow to a pool whose only LP is the vault | Minimum pilot TVL; route-integration checks (quoters, aggregators) before launch |
+| **Re-centring method B test** | Default re-centre method | Keep method A |
+| Unichain full history | Chain | Deploy on Base |
+| Elasticity (live) | k | Kill criteria step k down / off |
+ 
+---
+ 
+## 14. Roadmap
+ 
+| Phase | Scope |
+|---|---|
+| 0. Build + replay | Contracts per this document; simulation harness replaying historical swaps through `beforeSwap` and the RangePolicy; differential tests vs `model/lp_math.py` and README §12 |
+| 1. Pilot | Capped TVL on one chain; measure kept share of flagged volume, routed flow mix, oracle-race losses, re-centring cost |
+| 2. Scale | Raise cap toward capacity while kill criteria stay green |
+| 3. v1.1+ | Vault additions from §9 as their triggers are met (Yield class, ERC-7540, ERC-7575, ERC-6909 claims, in-kind redemption) |
+| 4. v2 | Recapture (backrun + donate), counter-move discount, lending, Mode C options, HyperEVM hedge path, JIT/custom-curve research |
+ 

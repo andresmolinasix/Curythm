@@ -1,0 +1,8 @@
+forge-std/=dependencies/forge-std-1.17.0/src/
+@openzeppelin/contracts/=dependencies/@openzeppelin-contracts-5.7.0/
+openzeppelin-contracts/contracts/=dependencies/@openzeppelin-contracts-5.7.0/
+@openzeppelin/uniswap-hooks/=dependencies/openzeppelin-uniswap-hooks-1.2.1/src/
+@uniswap/v4-core/=dependencies/uniswap-v4-core-59d3ecf/
+@uniswap/v4-periphery/=dependencies/uniswap-v4-periphery-3231810/
+permit2/=dependencies/permit2-cc56ad0/
+solmate/=dependencies/solmate-4b47a19/

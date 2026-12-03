@@ -1,0 +1,3 @@
+# Keep LF everywhere so `forge fmt --check` behaves the same on Windows and CI.
+* text=auto eol=lf
+*.png binary

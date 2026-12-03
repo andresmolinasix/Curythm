@@ -1,0 +1,43 @@
+[[dependencies]]
+name = "@openzeppelin-contracts"
+version = "5.7.0"
+url = "https://soldeer-revisions.s3.amazonaws.com/@openzeppelin-contracts/5_7_0_29-07-2026_19:34:46_contracts.zip"
+checksum = "fe08a24bc34334b2976c6ad69a0d74bdfa63de8a5c8528579060f25a11fb5cd5"
+integrity = "3e13bc4d96bdef6e35f6b1e0dc0e455843a958edc597750dff20ca50295b767d"
+
+[[dependencies]]
+name = "forge-std"
+version = "1.17.0"
+url = "https://soldeer-revisions.s3.amazonaws.com/forge-std/1_17_0_01-10-2026_10:59:49_forge-std-1.17.zip"
+checksum = "a77ad38d5fbef0ec10d1f4d191698e5fbaa2bffbee5d1aced91a39da5e9b908c"
+integrity = "fa706c8a7caf3426c90f75e6aafa3224b0a6c899b490800cf6944e4ec42f9344"
+
+[[dependencies]]
+name = "openzeppelin-uniswap-hooks"
+version = "1.2.1"
+git = "https://github.com/OpenZeppelin/uniswap-hooks.git"
+rev = "acbd604c409a827f7f98c9517236da860c4fca1a"
+
+[[dependencies]]
+name = "permit2"
+version = "cc56ad0"
+git = "https://github.com/Uniswap/permit2.git"
+rev = "cc56ad0f3439c502c246fc5cfcc3db92bb8b7219"
+
+[[dependencies]]
+name = "solmate"
+version = "4b47a19"
+git = "https://github.com/transmissions11/solmate.git"
+rev = "4b47a19038b798b4a33d9749d25e570443520647"
+
+[[dependencies]]
+name = "uniswap-v4-core"
+version = "59d3ecf"
+git = "https://github.com/Uniswap/v4-core.git"
+rev = "59d3ecf53afa9264a16bba0e38f4c5d2231f80bc"
+
+[[dependencies]]
+name = "uniswap-v4-periphery"
+version = "3231810"
+git = "https://github.com/Uniswap/v4-periphery.git"
+rev = "3231810e39b8c4d569b9d66907fa4ef8cd2cec22"

@@ -1,0 +1,109 @@
+name: CI
+
+permissions: {}
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  FOUNDRY_PROFILE: ci
+  # Pinned explicitly: the upstream "stable" tag still points at 1.5.1, whose solc list predates 0.8.39.
+  FOUNDRY_VERSION: v1.10.1
+
+jobs:
+  check:
+    name: Build, format, test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Show Forge version
+        run: forge --version
+
+      - name: Install dependencies (Soldeer)
+        run: forge soldeer install
+
+      - name: Check formatting
+        run: forge fmt --check
+
+      - name: Build (with contract sizes)
+        run: forge build --sizes
+
+      - name: Run tests
+        run: forge test -vvv
+
+  coverage:
+    name: Coverage (>= 90% lines on src/)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      # --ir-minimum: coverage disables the optimizer, which via_ir code needs to avoid stack-too-deep.
+      - name: Coverage
+        run: forge coverage --ir-minimum --report summary --report lcov --no-match-coverage "^(test|script|dependencies)/"
+
+      - name: Enforce threshold on src/
+        run: |
+          awk -F: '
+            /^SF:/ { insrc = ($2 ~ /^src\//) }
+            insrc && /^LF:/ { lf += $2 }
+            insrc && /^LH:/ { lh += $2 }
+            END {
+              if (lf == 0) { print "No instrumented lines in src/ yet; gate skipped."; exit 0 }
+              pct = 100 * lh / lf
+              printf "src/ line coverage: %.2f%% (%d/%d)\n", pct, lh, lf
+              if (pct < 90) { print "Coverage below 90%"; exit 1 }
+            }' lcov.info
+
+  slither:
+    name: Slither
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Slither
+        run: pip install slither-analyzer==0.11.6
+
+      # Slither skips test/ and script/; with no contracts in src/ it has nothing to compile.
+      - name: Run Slither
+        run: |
+          if [ -z "$(find src -name '*.sol' -print -quit)" ]; then
+            echo "src/ has no contracts yet; Slither skipped."
+            exit 0
+          fi
+          slither . --filter-paths "dependencies|test|script" --fail-high

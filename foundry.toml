@@ -1,0 +1,92 @@
+# Curated Liquidity Hook — Foundry configuration (T0.1).
+# Version choices and how they were verified: README.md "Setup".
+
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["dependencies"]
+
+# Compiler. Our contracts use an exact `pragma solidity 0.8.39;`. auto_detect_solc lets
+# dependencies keep their own pinned pragmas (v4-core PoolManager is exactly 0.8.26).
+auto_detect_solc = true
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+bytecode_hash = "none"
+cbor_metadata = false
+
+# Newest hardfork live on both candidate chains: Base (Azul, 2026-05-28) and
+# OP Stack / Unichain (Karst, Upgrade 19). Anvil must run with `--hardfork osaka`.
+evm_version = "osaka"
+
+# Tests deploy PoolManager from its artifact with deployCode (see test/utils/Artifacts.sol).
+fs_permissions = [{ access = "read", path = "./out" }]
+gas_limit = "300000000"
+allow_internal_expect_revert = true
+
+[profile.default.fuzz]
+runs = 1000
+seed = "0x4444"
+
+[profile.default.invariant]
+runs = 256
+depth = 100
+fail_on_revert = false
+
+[profile.default.fmt]
+line_length = 120
+sort_imports = true
+
+# v4-core sources compile with the settings Uniswap ships them with
+# (0.8.26, cancun, via_ir, 44,444,444 runs) so PoolManager bytecode matches upstream.
+[[profile.default.additional_compiler_profiles]]
+name = "v4-core"
+optimizer_runs = 44444444
+via_ir = true
+evm_version = "cancun"
+
+[[profile.default.compilation_restrictions]]
+paths = "dependencies/uniswap-v4-core-*/src/**"
+optimizer_runs = 44444444
+via_ir = true
+evm_version = "cancun"
+
+# CI: deeper fuzzing and invariants.
+[profile.ci.fuzz]
+runs = 10000
+
+[profile.ci.invariant]
+runs = 512
+depth = 200
+
+# Historical replay (Lane H): reads fixtures, may call the Python pipeline through ffi.
+[profile.replay]
+ffi = true
+fs_permissions = [
+  { access = "read", path = "./out" },
+  { access = "read", path = "./replay/fixtures" },
+  { access = "read-write", path = "./replay/out" },
+]
+gas_limit = "18446744073709551615"
+match_path = "test/replay/**"
+
+[doc]
+out = "docs/forge"
+
+[soldeer]
+remappings_generate = false   # remappings.txt is maintained by hand (package-style prefixes)
+remappings_regenerate = false
+recursive_deps = false        # every transitive dependency is pinned at the top level
+
+[dependencies]
+forge-std = "1.17.0"
+"@openzeppelin-contracts" = "5.7.0"
+openzeppelin-uniswap-hooks = { version = "1.2.1", git = "https://github.com/OpenZeppelin/uniswap-hooks.git", tag = "v1.2.1" }
+uniswap-v4-core = { version = "59d3ecf", git = "https://github.com/Uniswap/v4-core.git", rev = "59d3ecf53afa9264a16bba0e38f4c5d2231f80bc" }
+uniswap-v4-periphery = { version = "3231810", git = "https://github.com/Uniswap/v4-periphery.git", rev = "3231810e39b8c4d569b9d66907fa4ef8cd2cec22" }
+solmate = { version = "4b47a19", git = "https://github.com/transmissions11/solmate.git", rev = "4b47a19038b798b4a33d9749d25e570443520647" }
+permit2 = { version = "cc56ad0", git = "https://github.com/Uniswap/permit2.git", rev = "cc56ad0f3439c502c246fc5cfcc3db92bb8b7219" }
+
+# See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

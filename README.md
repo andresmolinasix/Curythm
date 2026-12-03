@@ -1,0 +1,91 @@
+# Curated Liquidity Hook
+
+A Uniswap v4 hook and vault for an ETH/USDC 0.30% dynamic-fee pool. The hook prices each swap from a fast CEX price signal, adding a directional surcharge to flow that trades with a recent move. A single ERC-4626 vault (USDC) owns all of the pool's liquidity and runs it market-neutral with a perp hedge.
+
+- Design: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Build plan: [BACKLOG.md](BACKLOG.md)
+- Research inputs: `docs/research/` (research README with the §12 test vectors, `curated_route_v1.md`, `model/lp_math.py`)
+
+Status: **T0.1 scaffold.** No production contracts yet.
+
+## Setup
+
+### Prerequisites
+
+| Tool | Version | Notes |
+|---|---|---|
+| Foundry | **v1.10.1** | Install with `foundryup --install v1.10.1`. A plain `foundryup` installs the upstream `stable` tag, which still points at 1.5.1, and 1.5.1 cannot resolve solc 0.8.39. |
+| Python | ≥ 3.11 | Only for Slither and, later, the replay pipeline and the `ffi` differential tests |
+
+### Install and test
+
+```shell
+forge soldeer install   # fetches the dependencies pinned in foundry.toml / soldeer.lock into dependencies/
+forge build
+forge test
+```
+
+There are no git submodules. `dependencies/` is git-ignored and rebuilt from `soldeer.lock`.
+
+### Toolchain choices (verified 2026-12-03)
+
+| Item | Choice | How it was checked |
+|---|---|---|
+| Solidity (our code) | **0.8.39**, exact pragma | `latestRelease` in binaries.soliditylang.org `list.json` (a 0.9.0 build is listed but is not the latest release) |
+| Solidity (dependencies) | Their own pins via `auto_detect_solc` | v4-core `PoolManager` is `=0.8.26` |
+| EVM version | **osaka** | Base: Azul upgrade (2026-05-28) brought the Osaka EVM changes, including CLZ (EIP-7939). Unichain: OP Stack Upgrade 19 "Karst" brings Osaka and is listed as active. Re-check Unichain before deploying there. Anvil: `anvil --hardfork osaka`. |
+| via_ir / optimizer | on / 200 runs | v4-core sources use Uniswap's own settings (0.8.26, cancun, 44,444,444 runs) through `compilation_restrictions`, so PoolManager matches upstream (23,996 bytes) |
+
+### Dependencies (Soldeer)
+
+| Package | Pin | Why this pin |
+|---|---|---|
+| forge-std | 1.17.0 (registry) | Latest release |
+| OpenZeppelin Contracts | 5.7.0 (registry) | Latest release; ERC4626, AccessControl, TimelockController, Pausable, ReentrancyGuardTransient, EIP712/ECDSA |
+| OpenZeppelin uniswap-hooks | v1.2.1 (`acbd604`) | Latest non-RC release (v1.3.0 is rc.0 only) |
+| Uniswap v4-core | `59d3ecf` | The commit v4-periphery `3231810` pins. uniswap-hooks v1.2.1 pins `d153b04`, which is 7 commits later with no changes under `src/`, so it is compatible |
+| Uniswap v4-periphery | `3231810` | No tags upstream; pinned commit |
+| solmate | `4b47a19` | The commit v4-core `59d3ecf` pins |
+| permit2 | `cc56ad0` | The commit v4-periphery `3231810` pins |
+
+The tree holds exactly one copy of v4-core and one of OpenZeppelin Contracts. Soldeer runs with `recursive_deps = false` and every transitive dependency is pinned at the top level. `remappings.txt` is maintained by hand (`remappings_generate = false`) because the dependencies import through package prefixes such as `@uniswap/v4-core/` and `@openzeppelin/contracts/`.
+
+### Pragma policy
+
+- Production contracts (`src/`): `pragma solidity 0.8.39;`.
+- Tests and scripts: also `0.8.39`. They deploy `PoolManager` from its compiled artifact with `deployCode("PoolManager.sol:PoolManager", abi.encode(owner))`, because a 0.8.39 file cannot import the `=0.8.26` source. [test/utils/Artifacts.sol](test/utils/Artifacts.sol) is the only `0.8.26` file. It holds no logic and exists only so the artifact gets built.
+- Libraries and interfaces from v4-core, periphery, OZ, permit2 and solmate (`^0.8.0` up to `^0.8.26`) import directly into 0.8.39 code.
+
+### Profiles
+
+| Profile | Use |
+|---|---|
+| `default` | Local development: fuzz 1,000 runs, invariant 256×100 |
+| `ci` | CI (`FOUNDRY_PROFILE=ci`): fuzz 10,000 runs, invariant 512×200 |
+| `replay` | Historical replay (Lane H): `ffi`, reads `replay/fixtures/`, writes `replay/out/`, runs `test/replay/**` only |
+
+### CI
+
+`.github/workflows/test.yml` has three jobs:
+- **Build, format, test:** `forge soldeer install`, `forge fmt --check`, `forge build --sizes`, `forge test`.
+- **Coverage:** `forge coverage --ir-minimum`, with a ≥ 90% line gate on `src/`. The gate is skipped while `src/` has no lines.
+- **Slither:** `--fail-high`. Skipped while `src/` has no contracts.
+
+## Layout
+
+```
+src/                 contracts (interfaces/, libraries/ from T0.2)
+test/                Smoke.t.sol, utils/ (HookMiner, Artifacts); unit/ fuzz/ invariant/ integration/ replay/ from T0.2–T0.3
+script/              deployment scripts
+docs/research/       research inputs (read-only)
+```
+
+## Commands
+
+```shell
+forge fmt                                   # format
+forge coverage --ir-minimum                 # coverage (via_ir code needs --ir-minimum)
+FOUNDRY_PROFILE=ci forge test               # CI-depth fuzzing
+anvil --hardfork osaka                      # local chain matching evm_version
+python -m slither . --filter-paths "dependencies|test|script"
+```
