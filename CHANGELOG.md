@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### CI
+- `coverage` profile without the v4-core compilation restrictions; the CI coverage job uses it. Before this, any `src/` file importing v4-core (FullMath, TickMath, …) reported 0 hits on executed lines. Found by lane B (B2).
+
 ### Oracle push rule and staleness (owner decisions 2026-12-03; ARCHITECTURE v1.5)
 - Accepted `design/changes/G1-oracle-typed-data.md`: EIP-712 typed data with narrow types; lastMove = ETHUSDT 1 s return, `sizeBps` = ceil; direction +1 = ETH up; A2's on-chain consistency check dropped.
 - Push on signal, price deviation (> 10 bps, price only) and a 300 s heartbeat; trigger uses `lastMove` within W; price and NAV staleness 360 s, `oracleAlertAge` 330 s; `maxChangeBps` 150 with a recovery path (A1); deposit/withdraw haircut = deviation band.

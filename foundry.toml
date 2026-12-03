@@ -61,6 +61,13 @@ runs = 10000
 runs = 512
 depth = 200
 
+# Coverage only (CI coverage job). Drops the v4-core compilation restrictions: with them, any src/ file that imports
+# v4-core is compiled in a second profile and forge coverage maps its hits to the wrong artifact (0 hits on executed
+# lines). Upstream-identical PoolManager bytecode doesn't matter in an unoptimized coverage build.
+[profile.coverage]
+additional_compiler_profiles = []
+compilation_restrictions = []
+
 # Historical replay (Lane H): reads fixtures, may call the Python pipeline through ffi.
 [profile.replay]
 ffi = true

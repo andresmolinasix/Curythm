@@ -111,7 +111,7 @@ research/            research inputs (local only, git-ignored)
 
 ```shell
 forge fmt                                   # format
-forge coverage --ir-minimum --no-match-test "^test_gas"   # coverage (unoptimized: gas tests excluded)
+FOUNDRY_PROFILE=coverage forge coverage --ir-minimum --no-match-test "^test_gas"   # coverage profile; gas tests excluded
 FOUNDRY_PROFILE=ci forge test               # CI-depth fuzzing
 anvil --hardfork osaka                      # local chain matching evm_version
 python -m slither . --filter-paths "dependencies|test|script"

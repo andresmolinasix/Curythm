@@ -48,6 +48,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The coverage profile drops the v4-core compilation restrictions, which otherwise zero the hits of any src/ file
+    # importing v4-core (see foundry.toml).
+    env:
+      FOUNDRY_PROFILE: coverage
     steps:
       - uses: actions/checkout@v5
         with:
