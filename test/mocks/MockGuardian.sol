@@ -1,42 +1,98 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
-import {KILL_EXIT} from "../../src/interfaces/CuratedTypes.sol";
+import {GuardianState, SURCHARGE_MODE_NORMAL, SURCHARGE_MODE_OFF} from "../../src/interfaces/CuratedTypes.sol";
 import {IGuardian} from "../../src/interfaces/IGuardian.sol";
 
-/// @notice Kill-state ratchet with the interface's direction rules; actions only emit events (no roles, no targets).
+/// @notice The four independent flags with the interface's direction rules. No roles and no target contracts:
+///         Lane F (F3/F4) wires the real guardian to the hook, strategy and vault.
 contract MockGuardian is IGuardian {
-    uint8 public killState;
-    uint256 public maxMultiplierWad = 2e18;
+    GuardianState internal _s;
+    uint256 public reducedMultiplierWad = 1.5e18;
 
-    function escalate(uint8 to, bytes32 reason) external {
-        if (to > KILL_EXIT) revert Guardian__InvalidState(to);
-        if (to <= killState) revert Guardian__NotRiskReducing(killState, to);
-        emit KillStateChanged(killState, to, reason);
-        killState = to;
+    function state() external view returns (GuardianState memory) {
+        return _s;
     }
 
-    function deescalate(uint8 to, bytes32 reason) external {
-        if (to >= killState) revert Guardian__NotDeescalation(killState, to);
-        emit KillStateChanged(killState, to, reason);
-        killState = to;
+    function surchargeMode() external view returns (uint8) {
+        return _s.surchargeMode;
     }
 
-    function pauseSurcharge(bytes32 reason) external {
-        emit SurchargePaused(reason);
+    function fallbackActive() external view returns (bool) {
+        return _s.fallbackActive;
     }
 
-    function lowerMultiplier(uint256 m, bytes32 reason) external {
-        if (m >= maxMultiplierWad) revert Guardian__MultiplierNotLower(maxMultiplierWad, m);
-        maxMultiplierWad = m;
-        emit MultiplierLowered(m, reason);
+    function depositsPaused() external view returns (bool) {
+        return _s.depositsPaused;
+    }
+
+    function exitMode() external view returns (bool) {
+        return _s.exitMode;
+    }
+
+    // ------------------------------------------------------------------ tighten
+    function tightenSurcharge(uint8 mode, bytes32 reason) external {
+        if (mode > SURCHARGE_MODE_OFF) revert Guardian__InvalidSurchargeMode(mode);
+        if (mode <= _s.surchargeMode) revert Guardian__NotTightening(_s.surchargeMode, mode);
+        emit SurchargeModeSet(_s.surchargeMode, mode, reason);
+        _s.surchargeMode = mode;
     }
 
     function activateFallback(bytes32 reason) external {
-        emit FallbackActivated(reason);
+        if (_s.fallbackActive) revert Guardian__AlreadySet();
+        _s.fallbackActive = true;
+        emit FallbackActiveSet(true, reason);
     }
 
     function pauseDeposits(bytes32 reason) external {
-        emit DepositsPaused(reason);
+        if (_s.depositsPaused) revert Guardian__AlreadySet();
+        _s.depositsPaused = true;
+        emit DepositsPausedSet(true, reason);
+    }
+
+    function enterExit(bytes32 reason) external {
+        if (_s.exitMode) revert Guardian__AlreadySet();
+        _s.exitMode = true;
+        emit ExitModeSet(true, reason);
+        if (!_s.depositsPaused) {
+            _s.depositsPaused = true;
+            emit DepositsPausedSet(true, reason);
+        }
+    }
+
+    // ------------------------------------------------------------------ relax
+    function relaxSurcharge(uint8 mode, bytes32 reason) external {
+        if (mode >= _s.surchargeMode) revert Guardian__NotRelaxing(_s.surchargeMode, mode);
+        emit SurchargeModeSet(_s.surchargeMode, mode, reason);
+        _s.surchargeMode = mode;
+    }
+
+    function deactivateFallback(bytes32 reason) external {
+        if (!_s.fallbackActive) revert Guardian__AlreadySet();
+        _s.fallbackActive = false;
+        emit FallbackActiveSet(false, reason);
+    }
+
+    function unpauseDeposits(bytes32 reason) external {
+        if (!_s.depositsPaused) revert Guardian__AlreadySet();
+        _s.depositsPaused = false;
+        emit DepositsPausedSet(false, reason);
+    }
+
+    function leaveExit(bytes32 reason) external {
+        if (!_s.exitMode) revert Guardian__AlreadySet();
+        _s.exitMode = false;
+        emit ExitModeSet(false, reason);
+    }
+
+    function setReducedMultiplier(uint256 m) external {
+        if (m == 0) revert Guardian__ParameterOutOfBounds();
+        reducedMultiplierWad = m;
+        emit ReducedMultiplierSet(m);
+    }
+
+    /// @dev Silence the unused-import lint for SURCHARGE_MODE_NORMAL (documented default).
+    function normalMode() external pure returns (uint8) {
+        return SURCHARGE_MODE_NORMAL;
     }
 }

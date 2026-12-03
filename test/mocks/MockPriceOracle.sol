@@ -24,6 +24,10 @@ contract MockPriceOracle is IPriceOracle, FailureModes {
         _state.timestamp = timestamp;
     }
 
+    function setSqrtPrice(uint256 sqrtPriceX96) external {
+        _state.sqrtPriceX96 = sqrtPriceX96;
+    }
+
     function setLastMove(uint256 timestamp, int256 direction, uint256 sizeBps) external {
         _state.lastMove = LastMove({timestamp: timestamp, direction: direction, sizeBps: sizeBps});
     }
@@ -39,10 +43,17 @@ contract MockPriceOracle is IPriceOracle, FailureModes {
     }
 
     function update(PriceUpdate calldata u, bytes[] calldata signatures) external {
-        _state = OracleState({price: u.price, timestamp: u.timestamp, lastMove: u.lastMove});
+        _state =
+            OracleState({price: u.price, sqrtPriceX96: u.sqrtPriceX96, timestamp: u.timestamp, lastMove: u.lastMove});
         ++updateCount;
         emit PriceUpdated(
-            u.price, u.timestamp, u.lastMove.timestamp, u.lastMove.direction, u.lastMove.sizeBps, signatures.length
+            u.price,
+            u.sqrtPriceX96,
+            u.timestamp,
+            u.lastMove.timestamp,
+            u.lastMove.direction,
+            u.lastMove.sizeBps,
+            signatures.length
         );
     }
 

@@ -2,12 +2,16 @@
 
 ## Unreleased
 
-### T0.2 Interfaces + mocks (pending review; not yet tagged `v1-frozen`)
+### T0.2 Interfaces + mocks (tagged `v1-frozen`)
 - `src/interfaces/`: ICuratedHook, IToxicityTrigger, IPriceOracle, IRiskEngine, IStrategyManager, ICuratedVault (ERC-4626 + FIFO queue), IHedgeReporter, IGuardian, plus ISwapAdapter, ILendingAdapter (off in v1), ICuratedEvents, Roles and CuratedTypes (structs, units, codes).
-- Fail-open wire format: oracle `read()` returns 160 bytes, trigger `multiplier()` returns 32 bytes and RiskEngine `recordSwap()` returns 192 bytes, all full-width types so any payload of the right length decodes without reverting; returnbomb note.
-- `test/mocks/`: a mock per interface; `FailureModes` (revert, empty/short/long return, gas burn) for oracle, trigger and RiskEngine; a working ERC-4626 + queue vault mock.
-- `test/unit/Interfaces.t.sol`: wire-length and decode fuzz tests, fail-open behaviour of every mock mode under a gas cap, vault buffer/queue flow, kill-state direction rules.
-- `design/interface_map.md`, `design/sequences.md`, `design/threat_model.md`.
+- Fail-open wire format: oracle `read()` returns 192 bytes, trigger `multiplier()` 32 bytes, RiskEngine `recordSwap()` 192 bytes; full-width types only, so any payload of the right length decodes without reverting.
+- `src/libraries/SafeCall.sol`: excessively-safe call for every hook call-out (exact return length, no unbounded copy, full gas cap or revert `SafeCall__InsufficientGas`).
+- Freeze review changes: oracle publishes `sqrtPriceX96` (pool orientation, validated against price within 1 bp); guardian uses four independent flags (`surchargeMode` {normal, reduced, off}, `fallbackActive`, `depositsPaused`, `exitMode`) instead of cumulative kill levels; no on-chain Reserve (margin is vault capital; strategy margin transfers to/from the venue; reports carry margin balance and cumulative transfers; NAV has `marginInTransit`); vault `maxQueueDelay` with anyone-can-process when overdue.
+- `test/mocks/`: a mock per interface; `FailureModes` (revert, empty/short/long return, gas burn, 64 KB returnbomb); a working ERC-4626 + queue vault mock.
+- Tests: `Interfaces.t.sol` (wire format, fail-open under caps, vault/queue/margin flows, guardian flags), `SafeCall.t.sol` (every failure mode, returnbomb vs naive call, full cap forwarded, insufficient gas reverts), `Vectors.t.sol` (fixture loads).
+- `test/fixtures/vectors.json` and `test/reference/{lp_math.py, gen_vectors.py}` committed; `research/` stays local.
+- `design/interface_map.md`, `design/sequences.md` (S1–S13), `design/threat_model.md` (T1–T24).
+- ARCHITECTURE.md v1.4; BACKLOG.md updated to match.
 
 ### T0.1 follow-ups
 - HookMiner unit tests (`test/unit/HookMiner.t.sol`): mined addresses carry exactly the six v1 flags and none of the other eight (fuzzed over deployer and constructor args); BaseHook rejects addresses with an extra, missing or return-delta flag; miner edge cases.

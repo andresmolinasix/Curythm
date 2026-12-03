@@ -26,7 +26,12 @@ contract MockStrategyManager is IStrategyManager {
     bool public lendingEnabled;
     bool public fallbackActive;
     bool public isPulled;
+    bool public exitMode;
     uint256 public idleEth;
+    address public venueDepositAddress;
+    uint256 public maxMarginTransferUsdc = type(uint256).max;
+    uint256 public marginSent;
+    uint256 public marginReturned;
 
     /// @dev NAV of everything except idle USDC (position + idle ETH + hedge − costs), USDC 1e6.
     int256 public otherNav;
@@ -128,9 +133,26 @@ contract MockStrategyManager is IStrategyManager {
     }
 
     function restore(RecentreParams calldata) external {
+        if (exitMode) revert StrategyManager__ExitMode();
         if (!isPulled) revert StrategyManager__NothingToRestore();
         isPulled = false;
         emit LiquidityRestored(_position.tickLower, _position.tickUpper, _position.liquidity);
+    }
+
+    function sendMarginToVenue(uint256 amount) external {
+        if (venueDepositAddress == address(0)) revert StrategyManager__VenueNotSet();
+        if (amount > maxMarginTransferUsdc) {
+            revert StrategyManager__MarginTransferTooLarge(amount, maxMarginTransferUsdc);
+        }
+        marginSent += amount;
+        usdc.safeTransfer(venueDepositAddress, amount);
+        emit MarginSentToVenue(venueDepositAddress, amount, marginSent);
+    }
+
+    function returnMarginFromVenue(uint256 amount) external {
+        marginReturned += amount;
+        usdc.safeTransferFrom(msg.sender, address(this), amount);
+        emit MarginReturnedFromVenue(msg.sender, amount, marginReturned);
     }
 
     // ------------------------------------------------------------------ vault
@@ -151,6 +173,22 @@ contract MockStrategyManager is IStrategyManager {
     function setFallbackActive(bool active) external {
         fallbackActive = active;
         emit FallbackActiveSet(active);
+    }
+
+    function setExitMode(bool e) external {
+        exitMode = e;
+        if (e) isPulled = true;
+        emit ExitModeSet(e);
+    }
+
+    function setVenueDepositAddress(address a) external {
+        venueDepositAddress = a;
+        emit VenueDepositAddressSet(a);
+    }
+
+    function setMaxMarginTransfer(uint256 m) external {
+        maxMarginTransferUsdc = m;
+        emit MaxMarginTransferSet(m);
     }
 
     function setRangeConfig(RangeConfig calldata c) external {

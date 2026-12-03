@@ -18,6 +18,9 @@ import {IStrategyManager} from "./IStrategyManager.sol";
 ///  - Otherwise the FIFO queue: `requestRedeem(shares)` moves the shares into vault custody (locked: they cannot be
 ///    transferred or redeemed twice); the keeper reduces hedge then position, and `processQueue()` burns the shares
 ///    at the NAV of that moment and reserves their USDC; the receiver calls `claim()`. No cancellation in v1.
+///  - Maximum queue time (`maxQueueDelay`, default 24 h, bounds 1 h–7 d): a PENDING request older than this is
+///    overdue. While the queue head is overdue, `processQueue` is callable by anyone (liveness if keepers fail) and
+///    the monitor raises an alert. The keeper's SLA is to reduce hedge and position in time (sequences S9).
 ///  - Inflation protection: OZ virtual shares (`_decimalsOffset`) plus dead shares seeded at deployment.
 ///  - Rounding always favours the vault. No ERC-7540 / 7575 / 6909 / 5143 in v1.
 interface ICuratedVault is IERC4626 {
@@ -28,6 +31,7 @@ interface ICuratedVault is IERC4626 {
     event DepositCapSet(uint256 cap);
     event BufferTargetSet(uint256 bufferTargetBps);
     event DepositsPausedSet(bool paused);
+    event MaxQueueDelaySet(uint256 maxQueueDelay);
 
     // ------------------------------------------------------------------ errors
     error CuratedVault__DepositsPaused();
@@ -37,12 +41,13 @@ interface ICuratedVault is IERC4626 {
     error CuratedVault__NotReceiver(uint256 requestId, address caller);
     error CuratedVault__ParameterOutOfBounds();
     error CuratedVault__NotRiskReducing();
+    error CuratedVault__NotKeeperAndNotOverdue();
 
     // ------------------------------------------------------------------ queue
     /// @notice Lock `shares` of msg.sender in the FIFO queue. Returns the request id (ids increase by 1 from 1).
     function requestRedeem(uint256 shares, address receiver) external returns (uint256 requestId);
 
-    /// @notice Keeper (KEEPER_ROLE). Processes pending requests in FIFO order while the strategy's idle USDC covers
+    /// @notice KEEPER_ROLE, or anyone while the queue head is overdue. Processes pending requests in FIFO order while the strategy's idle USDC covers
     ///         them, up to `maxRequests`. Stops at the first request it cannot pay in full (strict FIFO).
     /// @return processed Number of requests moved to CLAIMABLE.
     function processQueue(uint256 maxRequests) external returns (uint256 processed);
@@ -60,10 +65,14 @@ interface ICuratedVault is IERC4626 {
     function depositCap() external view returns (uint256); // in assets (USDC 1e6)
     function bufferTargetBps() external view returns (uint256); // default 1500, allowed 1000–2000
     function depositsPaused() external view returns (bool);
+    function maxQueueDelay() external view returns (uint256); // seconds
+    /// @notice True if the request is PENDING and older than `maxQueueDelay`.
+    function isOverdue(uint256 requestId) external view returns (bool);
 
     // ------------------------------------------------------------------ governance
     function setDepositCap(uint256 cap) external; // timelock
     function setBufferTargetBps(uint256 bps) external; // timelock, 1000–2000
+    function setMaxQueueDelay(uint256 delay) external; // timelock, 1 h–7 d
     /// @notice Guardian may pause (true); only the timelock may unpause (false).
     function setDepositsPaused(bool paused) external;
 }

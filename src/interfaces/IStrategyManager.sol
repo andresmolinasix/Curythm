@@ -23,7 +23,11 @@ import {ISwapAdapter} from "./ISwapAdapter.sol";
 ///
 ///         Fallback (§8): only while `fallbackActive()`; the monitor computes r = σ_1h/σ_fee,24h off-chain each hour
 ///         and the keeper calls `pull()` (r > θ_pull) or `restore()` (r ≤ θ_pull). Pulled capital stays here as plain
-///         ETH/USDC — no swap, no other pool, no lending in v1.
+///         ETH/USDC — no swap, no other pool, no lending in v1. Exit mode (guardian) pulls and blocks `restore`.
+///
+///         Hedge margin (§10, v1.4): there is no on-chain Reserve. Margin is vault capital moved by the hedge keeper
+///         to the venue (`sendMarginToVenue`) and back (`returnMarginFromVenue`). NAV counts it as hedge equity once
+///         the venue credits it, and as `marginInTransit` until then, using the cumulative counters in HedgeReport.
 interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     // ------------------------------------------------------------------ events
     event Recentred(
@@ -48,6 +52,11 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     event RangeConfigSet(RangeConfig config);
     event SwapAdapterSet(address indexed adapter);
     event LendingAdapterSet(address indexed adapter, bool enabled);
+    event ExitModeSet(bool exitMode);
+    event MarginSentToVenue(address indexed to, uint256 amount, uint256 cumulativeSent);
+    event MarginReturnedFromVenue(address indexed from, uint256 amount, uint256 cumulativeReturned);
+    event VenueDepositAddressSet(address indexed venueDepositAddress);
+    event MaxMarginTransferSet(uint256 maxMarginTransferUsdc);
 
     // ------------------------------------------------------------------ errors
     error StrategyManager__NotVault(address caller);
@@ -63,6 +72,9 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     error StrategyManager__InsufficientIdleUsdc(uint256 requested, uint256 available);
     error StrategyManager__ParameterOutOfBounds();
     error StrategyManager__NotRiskReducing();
+    error StrategyManager__ExitMode();
+    error StrategyManager__MarginTransferTooLarge(uint256 amount, uint256 max);
+    error StrategyManager__VenueNotSet();
 
     // ------------------------------------------------------------------ views
     function hook() external view returns (address);
@@ -77,6 +89,12 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     function isPulled() external view returns (bool);
     function idleUsdc() external view returns (uint256);
     function idleEth() external view returns (uint256);
+    function exitMode() external view returns (bool);
+    function venueDepositAddress() external view returns (address);
+    function maxMarginTransferUsdc() external view returns (uint256);
+    /// @notice Cumulative USDC sent to the venue address / returned from it (1e6).
+    function marginSent() external view returns (uint256);
+    function marginReturned() external view returns (uint256);
 
     /// @notice NAV at the oracle price (§9). Reverts if the oracle is stale or the pool deviates from the oracle by
     ///         more than `maxPoolOracleDeviationBps`, so deposits and withdrawals priced from it are rejected too.
@@ -110,8 +128,14 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     /// @notice Fallback: remove all liquidity and hold ETH/USDC. Only while `fallbackActive()`.
     function pull() external;
 
-    /// @notice Fallback: re-add liquidity centred at the oracle price. Only while pulled.
+    /// @notice Fallback: re-add liquidity centred at the oracle price. Only while pulled and not in exit mode.
     function restore(RecentreParams calldata params) external;
+
+    /// @notice Hedge keeper: send idle USDC to the venue deposit address (≤ maxMarginTransferUsdc per call).
+    function sendMarginToVenue(uint256 amount) external;
+
+    /// @notice Hedge keeper: return USDC withdrawn from the venue (pulled from msg.sender with transferFrom).
+    function returnMarginFromVenue(uint256 amount) external;
 
     // ------------------------------------------------------------------ vault (only the vault)
 
@@ -124,6 +148,10 @@ interface IStrategyManager is IUnlockCallback, ICuratedEvents {
     // ------------------------------------------------------------------ governance
     /// @notice Guardian may activate (true); only the timelock may deactivate (false).
     function setFallbackActive(bool active) external;
+    /// @notice Guardian may enter (true: pull, block restore); only the timelock may leave (false).
+    function setExitMode(bool exitMode_) external;
+    function setVenueDepositAddress(address venueDepositAddress_) external; // timelock
+    function setMaxMarginTransfer(uint256 maxMarginTransferUsdc_) external; // timelock
     function setRangeConfig(RangeConfig calldata config) external; // timelock, bounds in code
     function setSwapAdapter(ISwapAdapter adapter) external; // timelock
     function setLendingAdapter(ILendingAdapter adapter, bool enabled) external; // timelock; enabled = false in v1

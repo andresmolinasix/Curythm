@@ -10,6 +10,7 @@ pragma solidity 0.8.39;
 ///         - ETH amounts: 1e18 (wei); USDC amounts: 1e6
 ///         - time:        seconds (whole-second `block.timestamp`, ARCHITECTURE §6)
 ///         - direction:   +1 up-move, -1 down-move, 0 none
+///         - sqrtPriceX96: v4 pool orientation (token0 = native ETH, token1 = USDC, raw units), Q64.96
 /// @dev FAIL-OPEN WIRE FORMAT (ARCHITECTURE §5). The hook reads the oracle and the trigger with a gas-capped
 ///      low-level `staticcall` and accepts the return data only if its length is exactly
 ///      `ORACLE_READ_RETURN_LENGTH` / `TRIGGER_RETURN_LENGTH`. Every field on these paths is `uint256` or `int256`
@@ -18,8 +19,10 @@ pragma solidity 0.8.39;
 ///      validation (staleness, ranges, direction ∈ {-1, 0, 1}) happens after decoding and fails open to the base
 ///      fee. Changing a field type or count changes the length constants and requires a design note.
 ///      RETURNBOMB: the caller must not copy unbounded return data (`(ok, data) = target.staticcall(...)` copies all of
-///      it and a hostile callee can return megabytes). Use assembly: check `returndatasize() == expected length` first,
-///      then `returndatacopy` only that many bytes.
+///      it and a hostile callee can return megabytes). Every hook call-out goes through `src/libraries/SafeCall.sol`
+///      (excessively-safe-call pattern): assembly call with no output buffer, `returndatasize() == expected` check, then
+///      `returndatacopy` of exactly the expected bytes. SafeCall also reverts when the caller cannot forward the full
+///      gas cap (EIP-150 63/64), so a swapper cannot starve the oracle/trigger call to escape the surcharge.
 
 /// @notice The latest > moveBps one-second move recorded by the oracle updaters (ARCHITECTURE §6).
 struct LastMove {
@@ -28,9 +31,10 @@ struct LastMove {
     uint256 sizeBps; // absolute size of the 1 s move
 }
 
-/// @notice What `IPriceOracle.read()` returns. Static tuple: 5 words = 160 bytes ABI-encoded.
+/// @notice What `IPriceOracle.read()` returns. Static tuple: 6 words = 192 bytes ABI-encoded.
 struct OracleState {
     uint256 price; // USDC per ETH, 1e18 (Binance ETHUSDT ÷ smoothed USDCUSDT)
+    uint256 sqrtPriceX96; // the same price in pool orientation; the oracle checks it against `price` on update
     uint256 timestamp; // observation time (seconds), compared with block.timestamp
     LastMove lastMove;
 }
@@ -38,6 +42,7 @@ struct OracleState {
 /// @notice An N-of-M signed oracle update (EIP-712 payload).
 struct PriceUpdate {
     uint256 price;
+    uint256 sqrtPriceX96;
     uint256 timestamp;
     LastMove lastMove;
 }
@@ -102,10 +107,15 @@ struct RiskUpdate {
 }
 
 /// @notice A hedge-venue report from the hedge keeper (ARCHITECTURE §10: signed, bounded).
+/// @dev Hedge margin is vault capital held on the venue (no separate on-chain Reserve in v1). The cumulative transfer
+///      counters let the strategy value USDC in transit between itself and the venue.
 struct HedgeReport {
     int256 position; // ETH, 1e18 (negative = short)
-    int256 equityUsdc; // 1e6: margin + unrealized P&L on the venue
+    int256 equityUsdc; // 1e6: margin balance + unrealized P&L (what enters NAV)
+    uint256 marginBalanceUsdc; // 1e6: collateral on the venue, excluding unrealized P&L
     uint256 fundingPaidUsdc; // 1e6, cumulative
+    uint256 cumulativeDepositsUsdc; // 1e6: USDC credited on the venue since inception
+    uint256 cumulativeWithdrawalsUsdc; // 1e6: USDC debited on the venue since inception
     uint256 timestamp;
     uint256 nonce; // strictly increasing
 }
@@ -116,8 +126,9 @@ struct NavBreakdown {
     uint256 idleUsdc; // includes the withdrawal buffer
     uint256 idleEthValue;
     int256 hedgeEquity;
+    uint256 marginInTransit; // USDC sent to / withdrawn from the venue but not yet credited on the other side
     uint256 accruedCosts;
-    uint256 total; // positionValue + idleUsdc + idleEthValue + hedgeEquity − accruedCosts (floored at 0)
+    uint256 total; // positionValue + idleUsdc + idleEthValue + hedgeEquity + marginInTransit − accruedCosts (floor 0)
 }
 
 /// @notice Range policy parameters (ARCHITECTURE §7, §12).
@@ -144,7 +155,18 @@ struct RedeemRequest {
     address receiver;
     uint256 shares;
     uint256 assets; // set when processed
+    uint256 requestedAt; // block.timestamp of requestRedeem
+    uint256 processedAt; // block.timestamp of processQueue (0 while pending)
     uint8 status; // REQUEST_* constants below
+}
+
+/// @notice Independent emergency switches held by the Guardian (ARCHITECTURE §11, Route v1 §5). Each flag has its own
+///         trigger; none implies another except `exitMode`, which also pauses deposits and keeps liquidity pulled.
+struct GuardianState {
+    uint8 surchargeMode; // SURCHARGE_MODE_*
+    bool fallbackActive;
+    bool depositsPaused;
+    bool exitMode;
 }
 
 /// @notice Hook parameters (ARCHITECTURE §5, §12). Bounds are enforced by the implementation's setters.
@@ -165,11 +187,14 @@ struct HookConfig {
 // Wire-format lengths (fail-open checks, ARCHITECTURE §5)
 // ---------------------------------------------------------------------------------------------------------------
 
-uint256 constant ORACLE_READ_RETURN_LENGTH = 5 * 32; // abi.encode(OracleState)
+uint256 constant ORACLE_READ_RETURN_LENGTH = 6 * 32; // abi.encode(OracleState)
 uint256 constant TRIGGER_RETURN_LENGTH = 32; // abi.encode(uint256 multiplierWad)
 uint256 constant RISK_RECORD_RETURN_LENGTH = 6 * 32; // abi.encode(RiskUpdate)
 
 uint256 constant WAD = 1e18;
+
+// Max disagreement between `price` and `sqrtPriceX96` accepted by the oracle on update (rounding only).
+uint256 constant SQRT_PRICE_TOLERANCE_BPS = 1;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Codes
@@ -205,9 +230,7 @@ uint8 constant REQUEST_PENDING = 1;
 uint8 constant REQUEST_CLAIMABLE = 2;
 uint8 constant REQUEST_CLAIMED = 3;
 
-// Kill-switch states (ARCHITECTURE §11, BACKLOG F4), ordered by severity. Escalation is risk-reducing.
-uint8 constant KILL_NORMAL = 0;
-uint8 constant KILL_K_REDUCED = 1; // kept share < 75% → k = 1.5
-uint8 constant KILL_SURCHARGE_OFF_FALLBACK = 2; // kept share < 50% or flagged markout < 0 → surcharge off + fallback
-uint8 constant KILL_DEPOSITS_PAUSED = 3; // 30-day P&L < 0 for 2 months
-uint8 constant KILL_EXIT = 4; // 90-day P&L < 0 (CI excludes 0) → exit the pool
+// Guardian surcharge modes (GuardianState.surchargeMode), Route v1 §5.
+uint8 constant SURCHARGE_MODE_NORMAL = 0; // trigger multiplier up to HookConfig.maxMultiplierWad (k = 2.0)
+uint8 constant SURCHARGE_MODE_REDUCED = 1; // kept share of flagged volume < 75% for 2 weeks → k capped at 1.5
+uint8 constant SURCHARGE_MODE_OFF = 2; // kept share < 50% → surcharge off (base fee for every swap)

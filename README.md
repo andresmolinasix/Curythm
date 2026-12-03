@@ -5,6 +5,8 @@ A Uniswap v4 hook and vault for an ETH/USDC 0.30% dynamic-fee pool. The hook pri
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Build plan: [BACKLOG.md](BACKLOG.md)
 - Research inputs: `research/` (local only, git-ignored): `research_README.md` with the §12 test vectors, `curated_route_v1.md`, `lp_math.py`
+- Committed test data: `test/fixtures/vectors.json` (README §12 vectors with reference values) and `test/reference/lp_math.py` + `gen_vectors.py` (`python test/reference/gen_vectors.py` regenerates the fixture)
+- Interfaces frozen at tag `v1-frozen`: `src/interfaces/`, `src/libraries/SafeCall.sol`; rule map, sequences and threat model in `design/`
 
 Status: **T0.1 scaffold.** No production contracts yet.
 
@@ -75,8 +77,11 @@ The tree holds exactly one copy of v4-core and one of OpenZeppelin Contracts. So
 ## Layout
 
 ```
-src/                 contracts (interfaces/, libraries/ from T0.2)
-test/                Smoke.t.sol, utils/ (HookMiner, Artifacts); unit/ fuzz/ invariant/ integration/ replay/ from T0.2–T0.3
+src/                 interfaces/ (frozen, v1-frozen), libraries/ (SafeCall)
+test/                Smoke.t.sol, unit/, mocks/, utils/ (HookMiner, Artifacts); fuzz/ invariant/ integration/ replay/ from T0.3
+test/fixtures/       committed test data (vectors.json; route_v1_targets.json for I3)
+test/reference/      Python references (lp_math.py, gen_vectors.py)
+design/              interface_map.md, sequences.md, threat_model.md
 script/              deployment scripts
 research/            research inputs (local only, git-ignored)
 ```

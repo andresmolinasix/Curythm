@@ -12,8 +12,11 @@ abstract contract FailureModes {
         EmptyReturn, // succeed, return 0 bytes
         ShortReturn, // succeed, return the normal payload minus 1 byte
         LongReturn, // succeed, return the normal payload plus 32 bytes
-        BurnGas // consume all forwarded gas (out-of-gas in the callee)
+        BurnGas, // consume all forwarded gas (out-of-gas in the callee)
+        ReturnBomb // succeed, return RETURNBOMB_SIZE bytes (the caller must not copy them)
     }
+
+    uint256 internal constant RETURNBOMB_SIZE = 64 * 1024;
 
     error MockFailure();
 
@@ -43,12 +46,16 @@ abstract contract FailureModes {
 
         bytes memory out;
         if (m == Mode.ShortReturn) {
-            out = new bytes(normal.length == 0 ? 0 : normal.length - 1);
-            for (uint256 i; i < out.length; ++i) {
-                out[i] = normal[i];
+            out = normal;
+            if (out.length > 0) {
+                assembly ("memory-safe") {
+                    mstore(out, sub(mload(out), 1)) // drop the last byte in place
+                }
             }
         } else if (m == Mode.LongReturn) {
             out = abi.encodePacked(normal, bytes32(uint256(0xdead)));
+        } else if (m == Mode.ReturnBomb) {
+            out = new bytes(RETURNBOMB_SIZE);
         } // EmptyReturn: out stays empty
         assembly ("memory-safe") {
             return(add(out, 32), mload(out))

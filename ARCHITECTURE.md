@@ -1,6 +1,8 @@
-# Curated Liquidity Hook — Architecture v1.3 (evidence-based)
+# Curated Liquidity Hook — Architecture v1.4 (evidence-based)
  
 > Proposed architecture for the Curated Route v1 (`research/curated_route_v1.md`). Every component is justified by a measured finding; every open question is a parameter or a pluggable module, never hard-coded. Status: **draft, pending the gates in §13**.
+>
+> **v1.4 changes (interface freeze, T0.2):** no on-chain Reserve in v1: hedge margin is vault capital on the venue, counted as hedge equity, moved by the hedge keeper; first-loss reserve deferred (§2, §10). Kill switches become four independent guardian flags (§11). The oracle also publishes `sqrtPriceX96` (pool orientation), validated against the price on each update; `read()` returns 192 bytes (§5, §6). Every hook call-out uses one `SafeCall` library: exact-length, bounded-copy, full-cap-or-revert (§5). Withdrawal queue gets a configurable maximum processing time (§9). Interfaces frozen at tag `v1-frozen`; rule-to-interface map in `design/interface_map.md`.
 >
 > **v1.3 changes (repo review):** fail-open made concrete (gas-capped `staticcall` + return-data checks, oracle read included, §5); σ_1h and r moved off-chain to the keeper/monitor (§2, §4, §8); oracle freshness defined against whole-second `block.timestamp` (§6); ERC-4626 `maxWithdraw`/`maxRedeem` limited by the buffer (§9).
 >
@@ -61,7 +63,8 @@
                     │ Monitor        (markouts, kept share, kill criteria)             │
                     └───────────────────────────────┬──────────────────────────────────┘
                                                     ▼
-                                         Reserve (margin, first loss)
+                              Hedge margin on the venue (vault capital, in NAV;
+                              first-loss reserve deferred to v1.1+)
               [LendingAdapter: optional, off in v1]
 ```
  
@@ -75,7 +78,7 @@
 | **RiskEngine** | Cheap per-swap accumulators only: flagged/unflagged volume and fees, oracle age, Δ_book; kill-switch state | On-chain (hook library) |
 | **Monitor (off-chain)** | σ_1h, σ_fee,24h, r, markouts, kept share; drives fallback and kill criteria through keeper/guardian roles | Off-chain |
 | **Keepers** | Re-centre, hedge, fallback, monitoring | Off-chain |
-| **Reserve** | Perp margin; absorbs model-vs-actual differences | On-chain + venue |
+| **Hedge margin** | Vault capital on the venue, counted as hedge equity; moved by the hedge keeper (`sendMarginToVenue` / `returnMarginFromVenue`). A separate first-loss Reserve is **deferred** (v1.1+) | Venue (reported on-chain) |
 | **LendingAdapter** | Rehypothecation of idle capital | **Optional, off in v1** |
 | **Governance** | Timelock; guardian for risk-reducing actions | On-chain |
  
@@ -104,7 +107,7 @@
 | `beforeAddLiquidity` | **Revert unless `sender == StrategyManager`** (it calls the PoolManager inside its own unlock callback) |
 | `beforeRemoveLiquidity` | **Same gate** |
 | `beforeSwap` | Pricing (§5); fail-open; bounded gas |
-| `afterSwap` | Fail-open, gas-capped. Update flagged/unflagged volume and fees, oracle age (no volatility math on-chain); recompute Δ_book from the strategy's positions (few positions, no tick walk); emit `SwapClassified`; emit `HedgeIntent` if \|Δ − hedge\| > band; emit `OutOfRange` when the tick leaves the active band; emit `Alert` on staleness |
+| `afterSwap` | Fail-open, gas-capped (same `SafeCall` pattern as §5). Update flagged/unflagged volume and fees, oracle age (no volatility math on-chain); recompute Δ_book from the strategy's positions (few positions, no tick walk); emit `SwapClassified`; emit `HedgeIntent` if \|Δ − hedge\| > band; emit `OutOfRange` when the tick leaves the active band; emit `Alert` on staleness |
  
 **Not in v1:** return-delta callbacks, JIT liquidity, custom curve, fee skimming. The hook never moves swappers' tokens.
  
@@ -113,17 +116,21 @@
 ## 5. Pricing (`beforeSwap`)
  
 ```
-(ok, data) = oracle.staticcall{gas: ORACLE_GAS}(read)            // low-level, gas-capped
-if (!ok || data.length != ORACLE_RET_LEN) → return baseFee        // no code / revert / malformed
-o = decode(data)                                                  // price, ts, lastMove{ts, sign, sizeBps}
+(ok, data) = SafeCall.staticcallExact(oracle, ORACLE_GAS, read, 192)  // reverts only if the swap's own gas < cap·64/63
+if (!ok) → return baseFee                                         // no code / revert / out of gas / wrong length
+o = decode(data)                                                  // price, sqrtPriceX96, ts, lastMove{ts, direction, sizeBps}
 if (block.timestamp − o.ts > maxOracleAge) → return baseFee       // stale
-(ok, data) = trigger.staticcall{gas: TRIGGER_GAS}(multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o))
-if (!ok || data.length != 32) → return baseFee
+(ok, data) = SafeCall.staticcallExact(trigger, TRIGGER_GAS, multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o), 32)
+if (!ok) → return baseFee
 fee = clamp(baseFee × decode(data), minFee, maxFee)
 return fee | OVERRIDE_FEE_FLAG
 ```
  
-Fail-open must cover every failure Solidity `try/catch` does not: a target with no code, malformed return data, and out-of-gas in the callee. Hence low-level `staticcall` with a gas cap and an exact return-length check, for the oracle as well as the trigger. Gas caps must leave enough for the hook to return (63/64 rule). The same pattern applies to every external call in `afterSwap`.
+Fail-open must cover every failure Solidity `try/catch` does not: a target with no code, malformed return data, and out-of-gas in the callee. Hence one library, `SafeCall` (excessively-safe-call pattern), for the oracle, the trigger and every external call in `afterSwap`:
+
+- low-level call with a gas cap and **no output buffer**, then `returndatasize() == expected` and a copy of exactly the expected bytes (no returnbomb);
+- every wire field is full-width (`uint256`/`int256`), so any payload of the right length decodes without reverting; semantic checks fail open;
+- **full cap or revert:** if the swap arrives with too little gas to forward the full cap (EIP-150 63/64), the swap reverts. Otherwise a swapper could set a gas limit that starves the oracle or trigger and fail open to the base fee. That revert is caused by the swapper's own gas limit, not by a dependency.
  
 Direction (token0 = ETH): after an **up-move**, ETH **buys** (`zeroForOne == false`) are surcharged; after a **down-move**, ETH **sells** (`zeroForOne == true`) are surcharged.
  
@@ -148,6 +155,7 @@ Triggers are swappable by governance without redeploying the pool. The StrategyM
 | Pushed every second by N-of-M signed updaters | A pull oracle fails: arbitrageurs won't post the price that surcharges them |
 | Updates ordered before swaps where possible (priority fees, several updaters, sub-block streams) | **Race risk**: a swap ordered before the update escapes the surcharge |
 | Per-update bounds; sanity check vs pool price | Bad-feed / manipulation protection |
+| Also publishes `sqrtPriceX96` in pool orientation (token0 = ETH, token1 = USDC, raw units); the oracle rejects updates where it disagrees with `price` by > 1 bp | The hook and the strategy compare with the pool without converting on every swap |
  
 Operating cost (≈ 86,400 updates/day) to be measured on the target chain.
  
@@ -189,10 +197,10 @@ The position must stay where trades happen. A band that the price has left earns
 |---|---|
 | Standard | **ERC-4626 only** (OpenZeppelin implementation), asset = USDC |
 | Share class | **One: Market-neutral** (LP position + perp hedge). The Yield class is the same contract without the hedge (v1.1+) |
-| NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) − accrued costs. Deposits/withdrawals rejected if pool vs oracle deviation > bound |
+| NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) + margin in transit to/from the venue − accrued costs. Deposits/withdrawals rejected if pool vs oracle deviation > bound |
 | Deposits | **USDC only**, synchronous (`deposit`/`mint`). Capital is added to the position at the next re-centre or in batches; the strategy builds the ETH side itself (external swap, slippage-bounded) |
 | USDC buffer | A target share of NAV kept idle in USDC (default 15%, range 10–20%) to pay withdrawals instantly |
-| Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them; `maxWithdraw`/`maxRedeem` report only what the buffer can pay now (ERC-4626 compliance). Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1 |
+| Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them; `maxWithdraw`/`maxRedeem` report only what the buffer can pay now (ERC-4626 compliance). Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1. Shares are priced when processed. **Maximum queue time** `maxQueueDelay` (default 24 h, 1 h–7 d): an older pending head is *overdue*, after which anyone may call `processQueue()` and the monitor alerts |
 | Slippage protection | Min-out checks in the router / front end (no ERC-5143) |
 | Inflation attack | Seeded dead shares at deployment (OZ virtual shares/offset) |
 | Cap | Deposit cap from the capacity gate (§13) |
@@ -215,7 +223,7 @@ The position must stay where trades happen. A band that the price has left earns
 - One perp position on Hyperliquid for the vault's Δ; band 0.5 ETH per $10K.
 - Keeper executes; fills reported on-chain (signed, bounded); hedge equity enters vault NAV.
 - Queued withdrawals: the keeper reduces the hedge first, then the position, then processes the queue.
-- Margin funded by the **Reserve**; top-up rule README §11 F5.
+- **Margin is vault capital on the venue** (no on-chain Reserve in v1). The hedge keeper moves USDC strategy → venue (`sendMarginToVenue`, capped per call) and back (`returnMarginFromVenue`); reports carry the venue margin balance and cumulative deposits/withdrawals so NAV can count USDC in transit. Top-up rule README §11 F5 applies to this margin. A first-loss Reserve is **deferred** to v1.1+.
 - Trust disclosure: the venue account is operated off-chain in v1. v2 option: HyperEVM + CoreWriter.
  
 ---
@@ -225,12 +233,13 @@ The position must stay where trades happen. A band that the price has left earns
 | Layer | Mechanism |
 |---|---|
 | Fail-open | Trigger/oracle error → base fee; user swaps never revert because of the hook |
-| On-chain | Stale oracle → base fee; guardian may pause the surcharge, lower k, activate fallback (risk-reducing only) |
-| Off-chain monitor → governance | Route v1 §5: kept share < 75% → k = 1.5; < 50% → surcharge off + fallback; flagged markout < 0 → fallback; rolling P&L thresholds → pause deposits / exit |
+| On-chain | Stale oracle → base fee; guardian flags (below), each risk-reducing only |
+| Guardian flags (independent) | `surchargeMode` {normal, reduced (k = 1.5), off}: kept share < 75% → reduced, < 50% → off · `fallbackActive`: flagged markout < 0 over 2 weeks, kept share < 50%, or oracle > 2 s sustained · `depositsPaused`: 30-day P&L < 0 for 2 months · `exitMode`: 90-day P&L < 0 (CI excludes 0) → pull, block restore, pause deposits; withdrawals stay open. Tighten: guardian or monitor; relax: timelock only |
+| Off-chain monitor → guardian | Computes the Route v1 §5 metrics and calls the guardian's tighten functions |
 | Parameters | Timelock; bounds enforced in code |
 | Liquidity gate | Only the StrategyManager adds/removes → no third-party JIT |
  
-Threat model (`design/threat_model.md`): oracle staleness/manipulation and ordering race; timing games (waiting out W); sandwiching re-centring swaps; NAV manipulation via pool price; keeper failure; venue failure / margin call; governance abuse; depth too low to attract routed flow.
+Threat model (`design/threat_model.md`): oracle staleness/manipulation and ordering race; timing games (waiting out W); sandwiching re-centring swaps; NAV manipulation via pool price; keeper failure; venue failure / margin call; governance abuse; depth too low to attract routed flow; plus implementation threats (hook revert DoS, returnbomb, gas starvation to escape the surcharge, margin in transit, queue liveness).
  
 ---
  
@@ -249,6 +258,9 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 | re-centre method | A (external swap) | {A, B} | Timelock |
 | θ_pull | 0.5 | fallback only | Timelock |
 | fallback active | false | via kill criteria / guardian | Guardian, Timelock |
+| reduced multiplier | 1.5× | < normal cap | Timelock |
+| maxQueueDelay | 24 h | 1 h–7 d | Timelock |
+| max margin transfer | TBD (pilot) | per call | Timelock |
 | lending enabled | false | — | Timelock |
 | hedge band | 0.5 ETH per $10K | 0.5–1.0 | Timelock |
 | USDC buffer target | 15% of NAV | 10–20% | Timelock |
@@ -273,9 +285,9 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
  
 | Phase | Scope |
 |---|---|
-| 0. Build + replay | Contracts per this document; simulation harness replaying historical swaps through `beforeSwap` and the RangePolicy; differential tests vs `model/lp_math.py` and README §12 |
+| 0. Build + replay | Contracts per this document; simulation harness replaying historical swaps through `beforeSwap` and the RangePolicy; differential tests vs `test/reference/lp_math.py` and `test/fixtures/vectors.json` (README §12) |
 | 1. Pilot | Capped TVL on one chain; measure kept share of flagged volume, routed flow mix, oracle-race losses, re-centring cost |
 | 2. Scale | Raise cap toward capacity while kill criteria stay green |
-| 3. v1.1+ | Vault additions from §9 as their triggers are met (Yield class, ERC-7540, ERC-7575, ERC-6909 claims, in-kind redemption) |
+| 3. v1.1+ | Vault additions from §9 as their triggers are met (Yield class, ERC-7540, ERC-7575, ERC-6909 claims, in-kind redemption); first-loss Reserve |
 | 4. v2 | Recapture (backrun + donate), counter-move discount, lending, Mode C options, HyperEVM hedge path, JIT/custom-curve research |
  

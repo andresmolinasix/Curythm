@@ -22,7 +22,16 @@ contract MockHedgeReporter is IHedgeReporter {
         if (r.nonce <= _latest.nonce) revert HedgeReporter__StaleNonce(_latest.nonce, r.nonce);
         _latest = r;
         if (address(riskEngine) != address(0)) riskEngine.setHedgePosition(r.position);
-        emit HedgeReported(r.position, r.equityUsdc, r.fundingPaidUsdc, r.timestamp, r.nonce);
+        emit HedgeReported(
+            r.position,
+            r.equityUsdc,
+            r.marginBalanceUsdc,
+            r.fundingPaidUsdc,
+            r.cumulativeDepositsUsdc,
+            r.cumulativeWithdrawalsUsdc,
+            r.timestamp,
+            r.nonce
+        );
     }
 
     function hashReport(HedgeReport calldata r) external pure returns (bytes32) {

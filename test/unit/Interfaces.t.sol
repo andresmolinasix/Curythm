@@ -8,9 +8,6 @@ import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.so
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {
-    KILL_DEPOSITS_PAUSED,
-    KILL_K_REDUCED,
-    KILL_NORMAL,
     LastMove,
     ORACLE_READ_RETURN_LENGTH,
     OracleState,
@@ -18,7 +15,11 @@ import {
     REQUEST_CLAIMED,
     REQUEST_PENDING,
     RISK_RECORD_RETURN_LENGTH,
+    RecentreParams,
     RiskUpdate,
+    SURCHARGE_MODE_NORMAL,
+    SURCHARGE_MODE_OFF,
+    SURCHARGE_MODE_REDUCED,
     SwapRecord,
     TRIGGER_RETURN_LENGTH,
     WAD
@@ -68,12 +69,13 @@ contract WireFormatTest is Test {
     }
 
     /// @dev Full-width fields: ANY payload of the right length decodes without reverting.
-    function testFuzz_anyOracleSizedPayloadDecodes(bytes32[5] memory words) public pure {
+    function testFuzz_anyOracleSizedPayloadDecodes(bytes32[6] memory words) public pure {
         bytes memory payload = abi.encodePacked(words);
         assertEq(payload.length, ORACLE_READ_RETURN_LENGTH);
         OracleState memory s = abi.decode(payload, (OracleState));
         assertEq(bytes32(s.price), words[0]);
-        assertEq(bytes32(uint256(s.lastMove.direction)), words[3]);
+        assertEq(bytes32(s.sqrtPriceX96), words[1]);
+        assertEq(bytes32(uint256(s.lastMove.direction)), words[4]);
     }
 
     function testFuzz_anyRiskSizedPayloadDecodes(bytes32[6] memory words) public pure {
@@ -145,6 +147,7 @@ contract WireFormatTest is Test {
         _expect(target, m, FailureModes.Mode.ShortReturn, data, mutating, true, normalLen - 1);
         _expect(target, m, FailureModes.Mode.LongReturn, data, mutating, true, normalLen + 32);
         _expect(target, m, FailureModes.Mode.BurnGas, data, mutating, false, 0);
+        _expect(target, m, FailureModes.Mode.ReturnBomb, data, mutating, true, 64 * 1024);
     }
 
     function _expect(
@@ -240,6 +243,53 @@ contract MockVaultFlowTest is Test {
         assertEq(vault.totalAssets(), 500e6);
     }
 
+    function test_queueRequestTimestampsAndOverdue() public {
+        _deploy(900e6);
+        uint256 shares = vault.convertToShares(500e6);
+        vm.prank(alice);
+        uint256 id = vault.requestRedeem(shares, alice);
+        assertEq(vault.getRequest(id).requestedAt, block.timestamp);
+        assertFalse(vault.isOverdue(id));
+
+        skip(vault.maxQueueDelay() + 1);
+        assertTrue(vault.isOverdue(id), "pending past maxQueueDelay");
+
+        _unwind(900e6);
+        vault.processQueue(1);
+        assertFalse(vault.isOverdue(id), "processed requests are never overdue");
+        assertEq(vault.getRequest(id).processedAt, block.timestamp);
+    }
+
+    function test_marginRoundTripToVenue() public {
+        address venue = makeAddr("venueDeposit");
+        strategy.setVenueDepositAddress(venue);
+        strategy.setMaxMarginTransfer(200e6);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IStrategyManager.StrategyManager__MarginTransferTooLarge.selector, 300e6, 200e6)
+        );
+        strategy.sendMarginToVenue(300e6);
+
+        strategy.sendMarginToVenue(150e6);
+        assertEq(usdc.balanceOf(venue), 150e6);
+        assertEq(strategy.marginSent(), 150e6);
+
+        vm.startPrank(venue);
+        usdc.approve(address(strategy), 150e6);
+        strategy.returnMarginFromVenue(150e6);
+        vm.stopPrank();
+        assertEq(strategy.marginReturned(), 150e6);
+        assertEq(usdc.balanceOf(address(strategy)), 1_000e6);
+    }
+
+    function test_exitModeBlocksRestore() public {
+        strategy.setExitMode(true);
+        assertTrue(strategy.isPulled());
+        RecentreParams memory p;
+        vm.expectRevert(IStrategyManager.StrategyManager__ExitMode.selector);
+        strategy.restore(p);
+    }
+
     function test_navGuardBlocksDeposits() public {
         strategy.setNavGuardTripped(true);
         vm.prank(alice);
@@ -260,7 +310,7 @@ contract MockVaultFlowTest is Test {
     }
 }
 
-/// @notice T0.2: kill-state direction rules (escalate up only, de-escalate down only).
+/// @notice T0.2: independent guardian flags; tighten only up, relax only down.
 contract MockGuardianTest is Test {
     IGuardian internal guardian;
 
@@ -268,22 +318,40 @@ contract MockGuardianTest is Test {
         guardian = new MockGuardian();
     }
 
-    function test_escalateOnlyUp() public {
-        guardian.escalate(KILL_K_REDUCED, "kept<75%");
-        guardian.escalate(KILL_DEPOSITS_PAUSED, "pnl30d<0");
-        vm.expectRevert(
-            abi.encodeWithSelector(IGuardian.Guardian__NotRiskReducing.selector, KILL_DEPOSITS_PAUSED, KILL_K_REDUCED)
-        );
-        guardian.escalate(KILL_K_REDUCED, "");
+    function test_flagsAreIndependent() public {
+        guardian.pauseDeposits("pnl30d<0");
+        assertTrue(guardian.depositsPaused());
+        assertEq(guardian.surchargeMode(), SURCHARGE_MODE_NORMAL, "surcharge untouched");
+        assertFalse(guardian.fallbackActive(), "fallback untouched");
+        assertFalse(guardian.exitMode(), "exit untouched");
     }
 
-    function test_deescalateOnlyDown() public {
-        guardian.escalate(KILL_K_REDUCED, "");
+    function test_surchargeTightensOnlyUp() public {
+        guardian.tightenSurcharge(SURCHARGE_MODE_REDUCED, "kept<75%");
+        guardian.tightenSurcharge(SURCHARGE_MODE_OFF, "kept<50%");
         vm.expectRevert(
-            abi.encodeWithSelector(IGuardian.Guardian__NotDeescalation.selector, KILL_K_REDUCED, KILL_DEPOSITS_PAUSED)
+            abi.encodeWithSelector(
+                IGuardian.Guardian__NotTightening.selector, SURCHARGE_MODE_OFF, SURCHARGE_MODE_REDUCED
+            )
         );
-        guardian.deescalate(KILL_DEPOSITS_PAUSED, "");
-        guardian.deescalate(KILL_NORMAL, "recovered");
-        assertEq(guardian.killState(), KILL_NORMAL);
+        guardian.tightenSurcharge(SURCHARGE_MODE_REDUCED, "");
+    }
+
+    function test_surchargeRelaxesOnlyDown() public {
+        guardian.tightenSurcharge(SURCHARGE_MODE_REDUCED, "");
+        vm.expectRevert(
+            abi.encodeWithSelector(IGuardian.Guardian__NotRelaxing.selector, SURCHARGE_MODE_REDUCED, SURCHARGE_MODE_OFF)
+        );
+        guardian.relaxSurcharge(SURCHARGE_MODE_OFF, "");
+        guardian.relaxSurcharge(SURCHARGE_MODE_NORMAL, "recovered");
+        assertEq(guardian.surchargeMode(), SURCHARGE_MODE_NORMAL);
+    }
+
+    function test_exitAlsoPausesDeposits() public {
+        guardian.enterExit("pnl90d<0");
+        assertTrue(guardian.exitMode());
+        assertTrue(guardian.depositsPaused());
+        guardian.leaveExit("");
+        assertTrue(guardian.depositsPaused(), "leaving exit does not unpause deposits");
     }
 }

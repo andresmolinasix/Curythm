@@ -1,0 +1,500 @@
+{
+  "_meta": {
+    "source": "Research README §12 (test vectors, must pass); reference values from test/reference/lp_math.py",
+    "units": "P in USDC per ETH (decimal-adjusted); L in human units sqrt(ETH*USDC); ETH and USDC in whole units; rates per year unless named per day",
+    "wad": "*Wad fields are the value x 1e18 as a decimal string (signed), for vm.parseJson in Solidity tests",
+    "tolerance": "Solidity (C1) must match `reference` within 0.1%. `readme` is the value as printed in the README (rounded); gammaBook and sigmaFee are printed to 2-3 significant figures, so compare to `reference`, not `readme`.",
+    "generator": "python -I test/reference/gen_vectors.py test/reference/lp_math.py test/fixtures/vectors.json"
+  },
+  "single": {
+    "inputs": {
+      "L": {
+        "value": 1000.0,
+        "wad": "1000000000000000000000"
+      },
+      "Pa": {
+        "value": 2500.0,
+        "wad": "2500000000000000000000"
+      },
+      "Pb": {
+        "value": 3500.0,
+        "wad": "3500000000000000000000"
+      },
+      "P": {
+        "value": 3000.0,
+        "wad": "3000000000000000000000"
+      },
+      "sigma": {
+        "value": 0.6,
+        "wad": "600000000000000000"
+      },
+      "stripLo": {
+        "value": 2900.0,
+        "wad": "2900000000000000000000"
+      },
+      "stripHi": {
+        "value": 3100.0,
+        "wad": "3100000000000000000000"
+      }
+    },
+    "expected": {
+      "x": {
+        "readme": 1.35433,
+        "reference": 1.354333488935204,
+        "referenceWad": "1354333488935204000"
+      },
+      "y": {
+        "readme": 4772.26,
+        "reference": 4772.255750516613,
+        "referenceWad": "4772255750516613000000"
+      },
+      "value": {
+        "readme": 8835.26,
+        "reference": 8835.256217322225,
+        "referenceWad": "8835256217322225000000"
+      },
+      "gamma": {
+        "readme": -0.0030429,
+        "reference": -0.0030429030972509226,
+        "referenceWad": "-3042903097250923"
+      },
+      "cashGamma": {
+        "readme": -27386,
+        "reference": -27386.127875258306,
+        "referenceWad": "-27386127875258306000000"
+      },
+      "xMax": {
+        "readme": 3.09691,
+        "reference": 3.096914905429668,
+        "referenceWad": "3096914905429668000"
+      },
+      "lvrPerYear": {
+        "readme": 4929,
+        "reference": 4929.503017546495,
+        "referenceWad": "4929503017546495000000"
+      },
+      "stripBucket": {
+        "readme": 0.609,
+        "reference": 0.6090036150276957,
+        "referenceWad": "609003615027695700"
+      }
+    }
+  },
+  "book": {
+    "inputs": {
+      "P": {
+        "value": 3000.0,
+        "wad": "3000000000000000000000"
+      },
+      "positions": [
+        {
+          "name": "A",
+          "L": {
+            "value": 1000.0,
+            "wad": "1000000000000000000000"
+          },
+          "Pa": {
+            "value": 2500.0,
+            "wad": "2500000000000000000000"
+          },
+          "Pb": {
+            "value": 3500.0,
+            "wad": "3500000000000000000000"
+          }
+        },
+        {
+          "name": "B",
+          "L": {
+            "value": 2000.0,
+            "wad": "2000000000000000000000"
+          },
+          "Pa": {
+            "value": 2800.0,
+            "wad": "2800000000000000000000"
+          },
+          "Pb": {
+            "value": 3200.0,
+            "wad": "3200000000000000000000"
+          }
+        },
+        {
+          "name": "C",
+          "L": {
+            "value": 500.0,
+            "wad": "500000000000000000000"
+          },
+          "Pa": {
+            "value": 3200.0,
+            "wad": "3200000000000000000000"
+          },
+          "Pb": {
+            "value": 4000.0,
+            "wad": "4000000000000000000000"
+          }
+        }
+      ],
+      "stripEdges": [
+        {
+          "value": 2500.0,
+          "wad": "2500000000000000000000"
+        },
+        {
+          "value": 2800.0,
+          "wad": "2800000000000000000000"
+        },
+        {
+          "value": 3000.0,
+          "wad": "3000000000000000000000"
+        },
+        {
+          "value": 3200.0,
+          "wad": "3200000000000000000000"
+        },
+        {
+          "value": 3500.0,
+          "wad": "3500000000000000000000"
+        },
+        {
+          "value": 4000.0,
+          "wad": "4000000000000000000000"
+        }
+      ]
+    },
+    "expected": {
+      "lActive": {
+        "readme": 3000,
+        "reference": 3000.0,
+        "referenceWad": "3000000000000000000000"
+      },
+      "gammaBook": {
+        "readme": -0.0091,
+        "reference": -0.009128709291752768,
+        "referenceWad": "-9128709291752768"
+      },
+      "deltaBook": {
+        "readme": 3.447,
+        "reference": 3.4469722110297973,
+        "referenceWad": "3446972211029797300"
+      },
+      "deltaByPosition": [
+        {
+          "readme": 1.354,
+          "reference": 1.354333488935204,
+          "referenceWad": "1354333488935204000"
+        },
+        {
+          "readme": 1.159,
+          "reference": 1.1594981076836972,
+          "referenceWad": "1159498107683697200"
+        },
+        {
+          "readme": 0.933,
+          "reference": 0.9331406144108961,
+          "referenceWad": "933140614410896100"
+        }
+      ],
+      "stripBuckets": [
+        {
+          "readme": 1.102,
+          "reference": 1.10177634953864,
+          "referenceWad": "1101776349538640000"
+        },
+        {
+          "readme": 1.922,
+          "reference": 1.9224152008674722,
+          "referenceWad": "1922415200867472200"
+        },
+        {
+          "readme": 1.739,
+          "reference": 1.7392471615255458,
+          "referenceWad": "1739247161525545800"
+        },
+        {
+          "readme": 1.162,
+          "reference": 1.1618766526400333,
+          "referenceWad": "1161876652640033300"
+        },
+        {
+          "readme": 0.546,
+          "reference": 0.5458483968642184,
+          "referenceWad": "545848396864218400"
+        }
+      ],
+      "stripTotal": {
+        "readme": 6.471,
+        "reference": 6.471163761435909,
+        "referenceWad": "6471163761435909000"
+      }
+    }
+  },
+  "market": {
+    "inputs": {
+      "capitalUsdc": {
+        "value": 10000.0,
+        "wad": "10000000000000000000000"
+      },
+      "P": {
+        "value": 1677.35,
+        "wad": "1677350000000000000000"
+      },
+      "Pa": {
+        "value": 1600.0,
+        "wad": "1600000000000000000000"
+      },
+      "Pb": {
+        "value": 1750.0,
+        "wad": "1750000000000000000000"
+      },
+      "poolFeeApr": {
+        "value": 0.2242,
+        "wad": "224200000000000000"
+      },
+      "sigma": {
+        "value": 0.568,
+        "wad": "568000000000000000"
+      }
+    },
+    "expected": {
+      "L": {
+        "readme": 5511,
+        "reference": 5510.87741921446,
+        "referenceWad": "5510877419214460000000"
+      },
+      "x": {
+        "readme": 2.823,
+        "reference": 2.8226411505085127,
+        "referenceWad": "2822641150508512700"
+      },
+      "y": {
+        "readme": 5265,
+        "reference": 5265.442866194504,
+        "referenceWad": "5265442866194504000000"
+      },
+      "gamma": {
+        "readme": -0.0401,
+        "reference": -0.040110235857188044,
+        "referenceWad": "-40110235857188044"
+      },
+      "feesPerDay": {
+        "readme": 6.14,
+        "reference": 6.142465753424657,
+        "referenceWad": "6142465753424657000"
+      },
+      "lvrPerDay": {
+        "readme": 49.87,
+        "reference": 49.874254040499295,
+        "referenceWad": "49874254040499295000"
+      },
+      "sigmaFee": {
+        "readme": 0.199,
+        "reference": 0.19933405476285176,
+        "referenceWad": "199334054762851760"
+      }
+    },
+    "notInV1": "Mode C (options) rows of §12.3 are omitted: options are out of v1."
+  },
+  "rebalancing": {
+    "inputs": {
+      "bandEth": {
+        "value": 0.5,
+        "wad": "500000000000000000"
+      },
+      "positions": [
+        {
+          "name": "A",
+          "capitalUsdc": {
+            "value": 10000.0,
+            "wad": "10000000000000000000000"
+          },
+          "Pa": {
+            "value": 1600.0,
+            "wad": "1600000000000000000000"
+          },
+          "Pb": {
+            "value": 1750.0,
+            "wad": "1750000000000000000000"
+          },
+          "joinPrice": {
+            "value": 1677.35,
+            "wad": "1677350000000000000000"
+          }
+        },
+        {
+          "name": "B",
+          "capitalUsdc": {
+            "value": 5000.0,
+            "wad": "5000000000000000000000"
+          },
+          "Pa": {
+            "value": 1650.0,
+            "wad": "1650000000000000000000"
+          },
+          "Pb": {
+            "value": 1700.0,
+            "wad": "1700000000000000000000"
+          },
+          "joinPrice": {
+            "value": 1677.35,
+            "wad": "1677350000000000000000"
+          }
+        },
+        {
+          "name": "C",
+          "capitalUsdc": {
+            "value": 8000.0,
+            "wad": "8000000000000000000000"
+          },
+          "Pa": {
+            "value": 1500.0,
+            "wad": "1500000000000000000000"
+          },
+          "Pb": {
+            "value": 1900.0,
+            "wad": "1900000000000000000000"
+          },
+          "joinPrice": {
+            "value": 1677.35,
+            "wad": "1677350000000000000000"
+          }
+        },
+        {
+          "name": "D",
+          "capitalUsdc": {
+            "value": 4000.0,
+            "wad": "4000000000000000000000"
+          },
+          "Pa": {
+            "value": 1680.0,
+            "wad": "1680000000000000000000"
+          },
+          "Pb": {
+            "value": 1760.0,
+            "wad": "1760000000000000000000"
+          },
+          "joinPrice": {
+            "value": 1705.0,
+            "wad": "1705000000000000000000"
+          }
+        }
+      ]
+    },
+    "steps": [
+      {
+        "t": "t0",
+        "event": "A, B, C join",
+        "positions": [
+          "A",
+          "B",
+          "C"
+        ],
+        "P": {
+          "value": 1677.35,
+          "wad": "1677350000000000000000"
+        },
+        "bookDelta": {
+          "readme": 6.673,
+          "reference": 6.673471267431574,
+          "referenceWad": "6673471267431574000"
+        },
+        "hedgeTradeEth": {
+          "value": 6.673471267431574,
+          "wad": "6673471267431574000"
+        },
+        "readmeTrade": "short 6.673"
+      },
+      {
+        "t": "t1",
+        "event": "P -> 1690",
+        "positions": [
+          "A",
+          "B",
+          "C"
+        ],
+        "P": {
+          "value": 1690.0,
+          "wad": "1690000000000000000000"
+        },
+        "bookDelta": {
+          "readme": 5.261,
+          "reference": 5.261446930850171,
+          "referenceWad": "5261446930850171000"
+        },
+        "hedgeTradeEth": {
+          "value": -1.4120243365814034,
+          "wad": "-1412024336581403400"
+        },
+        "readmeTrade": "buy back 1.412"
+      },
+      {
+        "t": "t2",
+        "event": "P -> 1705 (B out of range)",
+        "positions": [
+          "A",
+          "B",
+          "C"
+        ],
+        "P": {
+          "value": 1705.0,
+          "wad": "1705000000000000000000"
+        },
+        "bookDelta": {
+          "readme": 3.9,
+          "reference": 3.8996945533408303,
+          "referenceWad": "3899694553340830300"
+        },
+        "hedgeTradeEth": {
+          "value": -1.3617523775093403,
+          "wad": "-1361752377509340300"
+        },
+        "readmeTrade": "buy back 1.362"
+      },
+      {
+        "t": "t3",
+        "event": "D joins, A exits",
+        "positions": [
+          "B",
+          "C",
+          "D"
+        ],
+        "P": {
+          "value": 1705.0,
+          "wad": "1705000000000000000000"
+        },
+        "bookDelta": {
+          "readme": 3.772,
+          "reference": 3.7715322582240276,
+          "referenceWad": "3771532258224027600"
+        },
+        "hedgeTradeEth": {
+          "value": 0.0,
+          "wad": "0"
+        },
+        "readmeTrade": "none (gap 0.128)"
+      },
+      {
+        "t": "t4",
+        "event": "P -> 1670",
+        "positions": [
+          "B",
+          "C",
+          "D"
+        ],
+        "P": {
+          "value": 1670.0,
+          "wad": "1670000000000000000000"
+        },
+        "bookDelta": {
+          "readme": 6.734,
+          "reference": 6.734410930806582,
+          "referenceWad": "6734410930806582000"
+        },
+        "hedgeTradeEth": {
+          "value": 2.8347163774657513,
+          "wad": "2834716377465751300"
+        },
+        "readmeTrade": "short 2.835"
+      }
+    ],
+    "note": "Positions sized from capital at their join price (D at 1705). hedgeTradeEth = change in the short perp (positive = sell more, negative = buy back) when |book delta - hedge| > band, else 0."
+  }
+}

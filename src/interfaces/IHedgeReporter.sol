@@ -7,9 +7,21 @@ import {HedgeReport} from "./CuratedTypes.sol";
 /// @notice v1 trust disclosure: the Hyperliquid account is operated off-chain by the hedge keeper. Reports are
 ///         EIP-712 signed by a HEDGE_REPORTER_ROLE key and bounded: nonce strictly increasing, timestamp monotonic and
 ///         not in the future, |Δequity| and |Δposition| per report within bounds. Equity enters vault NAV; the
-///         position is pushed to the RiskEngine for Δ_book − hedge.
+///         position is pushed to the RiskEngine for Δ_book − hedge. There is no on-chain Reserve in v1: margin is
+///         vault capital on the venue, reported as `marginBalanceUsdc` and counted in `equityUsdc`. The cumulative
+///         deposit/withdrawal counters must never decrease; the strategy compares them with its own `marginSent` /
+///         `marginReturned` to value USDC in transit.
 interface IHedgeReporter {
-    event HedgeReported(int256 position, int256 equityUsdc, uint256 fundingPaidUsdc, uint256 timestamp, uint256 nonce);
+    event HedgeReported(
+        int256 position,
+        int256 equityUsdc,
+        uint256 marginBalanceUsdc,
+        uint256 fundingPaidUsdc,
+        uint256 cumulativeDepositsUsdc,
+        uint256 cumulativeWithdrawalsUsdc,
+        uint256 timestamp,
+        uint256 nonce
+    );
     event BoundsSet(uint256 maxEquityChangeBps, uint256 maxPositionChange, uint256 maxReportAge);
 
     error HedgeReporter__InvalidSignature();
@@ -19,6 +31,7 @@ interface IHedgeReporter {
     error HedgeReporter__EquityChangeOutOfBounds(int256 previous, int256 attempted);
     error HedgeReporter__PositionChangeOutOfBounds(int256 previous, int256 attempted);
     error HedgeReporter__ParameterOutOfBounds();
+    error HedgeReporter__CumulativeDecreased();
 
     /// @notice Submit a signed report (permissionless relay of a signed payload).
     function report(HedgeReport calldata r, bytes calldata signature) external;

@@ -22,7 +22,7 @@ cbor_metadata = false
 evm_version = "osaka"
 
 # Tests deploy PoolManager from its artifact with deployCode (see test/utils/Artifacts.sol).
-fs_permissions = [{ access = "read", path = "./out" }]
+fs_permissions = [{ access = "read", path = "./out" }, { access = "read", path = "./test/fixtures" }]
 gas_limit = "300000000"
 allow_internal_expect_revert = true
 

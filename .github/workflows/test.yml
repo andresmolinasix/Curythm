@@ -63,18 +63,9 @@ jobs:
       - name: Coverage
         run: forge coverage --ir-minimum --report summary --report lcov --no-match-coverage "^(test|script|dependencies)/"
 
+      # Inline-assembly lines are excluded: forge coverage does not record hits for Yul (see the script).
       - name: Enforce threshold on src/
-        run: |
-          awk -F: '
-            /^SF:/ { insrc = ($2 ~ /^src\//) }
-            insrc && /^LF:/ { lf += $2 }
-            insrc && /^LH:/ { lh += $2 }
-            END {
-              if (lf == 0) { print "No instrumented lines in src/ yet; gate skipped."; exit 0 }
-              pct = 100 * lh / lf
-              printf "src/ line coverage: %.2f%% (%d/%d)\n", pct, lh, lf
-              if (pct < 90) { print "Coverage below 90%"; exit 1 }
-            }' lcov.info
+        run: awk -v min=90 -f .github/scripts/coverage_gate.awk lcov.info
 
   lint:
     name: forge lint (report-only)

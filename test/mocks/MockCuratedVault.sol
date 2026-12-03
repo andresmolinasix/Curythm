@@ -19,7 +19,8 @@ import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
 
 /// @notice Minimal working vault over a (mock) strategy: NAV from the strategy, deposits forwarded to it, buffer-limited
 ///         instant withdrawals, FIFO queue. No access control, no dead-share seeding, no rounding hardening — Lane E
-///         (E5) builds the real one. Good enough for keepers (G) and integration flows (I1) to run against.
+///         (E5) builds the real one; `processQueue` is open to anyone here (the real vault: KEEPER_ROLE, or anyone
+///         while the head is overdue). Good enough for keepers (G) and integration flows (I1) to run against.
 contract MockCuratedVault is ICuratedVault, ERC4626 {
     using SafeERC20 for IERC20;
 
@@ -33,6 +34,7 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
     uint256 public depositCap = type(uint256).max;
     uint256 public bufferTargetBps = 1500;
     bool public depositsPaused;
+    uint256 public maxQueueDelay = 24 hours;
 
     constructor(IERC20 usdc, IStrategyManager strategy_) ERC20("Curated Vault Mock", "cvMOCK") ERC4626(usdc) {
         strategy = strategy_;
@@ -83,8 +85,15 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
         if (shares == 0) revert CuratedVault__ZeroShares();
         _transfer(msg.sender, address(this), shares); // locked in custody
         requestId = ++queueTail;
-        _requests[requestId] =
-            RedeemRequest({owner: msg.sender, receiver: receiver, shares: shares, assets: 0, status: REQUEST_PENDING});
+        _requests[requestId] = RedeemRequest({
+            owner: msg.sender,
+            receiver: receiver,
+            shares: shares,
+            assets: 0,
+            requestedAt: block.timestamp,
+            processedAt: 0,
+            status: REQUEST_PENDING
+        });
         pendingShares += shares;
         emit RedeemRequested(requestId, msg.sender, receiver, shares);
     }
@@ -99,6 +108,7 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
             strategy.payWithdrawal(address(this), assets);
             reservedAssets += assets;
             r.assets = assets;
+            r.processedAt = block.timestamp;
             r.status = REQUEST_CLAIMABLE;
             emit RedeemProcessed(queueHead, r.shares, assets);
             ++queueHead;
@@ -121,6 +131,11 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
         return _requests[requestId];
     }
 
+    function isOverdue(uint256 requestId) public view returns (bool) {
+        RedeemRequest storage r = _requests[requestId];
+        return r.status == REQUEST_PENDING && block.timestamp > r.requestedAt + maxQueueDelay;
+    }
+
     // ------------------------------------------------------------------ governance (unguarded in the mock)
     function setDepositCap(uint256 cap) external {
         depositCap = cap;
@@ -130,6 +145,11 @@ contract MockCuratedVault is ICuratedVault, ERC4626 {
     function setBufferTargetBps(uint256 bps) external {
         bufferTargetBps = bps;
         emit BufferTargetSet(bps);
+    }
+
+    function setMaxQueueDelay(uint256 delay) external {
+        maxQueueDelay = delay;
+        emit MaxQueueDelaySet(delay);
     }
 
     function setDepositsPaused(bool paused) external {

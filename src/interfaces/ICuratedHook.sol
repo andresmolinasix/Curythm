@@ -25,7 +25,12 @@ import {IToxicityTrigger} from "./IToxicityTrigger.sol";
 ///           length check → fee = clamp(baseFee × min(m, maxMultiplierWad), minFee, maxFee) | OVERRIDE_FEE_FLAG.
 ///           Any failure → baseFee. Never reverts because of oracle/trigger.
 ///         - afterSwap: fail-open, gas-capped call to riskEngine.recordSwap(); emits SwapClassified, and from its
-///           result HedgeIntentRaised / OutOfRange; emits Alert on oracle age/failure. Never reverts.
+///           result HedgeIntentRaised / OutOfRange; emits Alert on oracle age/failure. Never reverts because of the
+///           RiskEngine.
+///         - Every call-out uses `SafeCall` (src/libraries/SafeCall.sol): exact-length return check, bounded copy
+///           (no returnbomb), and a revert `SafeCall__InsufficientGas` when the swap was sent with too little gas to
+///           forward the full cap. That revert is caused by the swapper's own gas limit, not by a dependency, and it
+///           stops gas starvation being used to fail open and escape the surcharge.
 interface ICuratedHook is ICuratedEvents {
     // ------------------------------------------------------------------ events
 

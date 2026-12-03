@@ -16,8 +16,9 @@ Actors: **LP** (vault depositor), **Swapper** (via any router), **Updater** (ora
 | S8 | Instant withdrawal from the buffer | E5, I1 |
 | S9 | Queued withdrawal | E5, G3, I1 |
 | S10 | Fallback pull / restore | E4, G4, I1 |
-| S11 | Kill-switch escalation and guardian actions | F3, F4, I1 |
+| S11 | Guardian flags: tighten and relax | F3, F4, I1 |
 | S12 | Parameter change through the timelock (incl. trigger swap) | F2, D5, I1 |
+| S13 | Hedge margin transfer strategy ↔ venue | E6, G3, I1 |
 
 ---
 
@@ -52,14 +53,15 @@ sequenceDiagram
     participant U as Updaters (N-of-M)
     participant R as Relayer (any)
     participant O as Oracle
-    U->>U: price = ETHUSDT ÷ smoothed USDCUSDT; lastMove from 1 s returns
+    U->>U: price = ETHUSDT ÷ smoothed USDCUSDT; sqrtPriceX96 in pool orientation; lastMove from 1 s returns
     U->>R: EIP-712 signatures over PriceUpdate
     R->>O: update(u, sigs sorted by signer)
-    O->>O: quorum, distinct signers, monotonic ts, ts ≤ now + drift, |Δp| ≤ maxChangeBps, direction ∈ {-1,0,1}
+    O->>O: quorum, distinct signers, monotonic ts, ts ≤ now + drift, |Δp| ≤ maxChangeBps, direction ∈ {-1,0,1},
+    O->>O: sqrtPriceX96 within SQRT_PRICE_TOLERANCE_BPS (1 bp) of sqrt(price·1e6/1e36)·2^96
     O-->>R: PriceUpdated
 ```
 
-Checks: every rejection path reverts with its error. The update must land in the same second as the swaps it should price, ideally the same block before them (ARCHITECTURE §6).
+Checks: every rejection path reverts with its error, including `SqrtPriceMismatch`. `read()` never reverts and returns exactly 192 bytes. The update must land in the same second as the swaps it should price, ideally the same block before them (ARCHITECTURE §6).
 
 ## S3 Swap: base fee or surcharge
 
@@ -73,14 +75,15 @@ sequenceDiagram
     participant K as Risk
     W->>PM: swap(key, params)
     PM->>H: beforeSwap
-    H->>O: staticcall{gas: oracleGas} read() — expect 160 bytes
+    H->>H: gasleft() ≥ oracleGas·64/63 + 5000, else revert SafeCall__InsufficientGas
+    H->>O: SafeCall.staticcallExact(oracle, oracleGas, read(), 192)
     H->>H: age = block.timestamp − o.ts ≤ maxOracleAge?
-    H->>T: staticcall{gas: triggerGas} multiplier(zeroForOne, amount, sqrtP, o) — expect 32 bytes
+    H->>T: SafeCall.staticcallExact(trigger, triggerGas, multiplier(zeroForOne, amount, sqrtP, o), 32)
     H->>H: m' = min(m, maxMultiplierWad); fee = clamp(baseFee·m', minFee, maxFee)
     H-->>PM: (selector, 0, fee | OVERRIDE_FEE_FLAG)
     PM->>PM: execute swap at fee
     PM->>H: afterSwap(delta)
-    H->>K: call{gas: riskGas} recordSwap(SwapRecord) — expect 192 bytes
+    H->>K: SafeCall.callExact(risk, riskGas, recordSwap(SwapRecord), 192)
     H-->>H: emit SwapClassified; if HEDGE_NEEDED emit HedgeIntentRaised; if LEFT_RANGE emit OutOfRange; Alert if age > 1 s
     H-->>PM: (selector, 0)
 ```
@@ -91,7 +94,7 @@ Checks: after an up-move within W, an ETH buy (`zeroForOne == false`) pays k × 
 
 | Failure | Detected by | Fee | Event |
 |---|---|---|---|
-| Oracle has no code | `returndatasize() != 160` (call succeeds with 0 bytes) | base | `Alert(ORACLE_FAILED)`, reason `ORACLE_FAILED` |
+| Oracle has no code | `returndatasize() != 192` (call succeeds with 0 bytes) | base | `Alert(ORACLE_FAILED)`, reason `ORACLE_FAILED` |
 | Oracle reverts / runs out of gas | `ok == false` | base | same |
 | Oracle returns the wrong length | length check | base | same |
 | Oracle price 0 or direction ∉ {−1,0,1} | post-decode validation | base | same |
@@ -100,9 +103,10 @@ Checks: after an up-move within W, an ETH buy (`zeroForOne == false`) pays k × 
 | Trigger fails (any of the above) | `ok`/length | base | `Alert(TRIGGER_FAILED)`, reason `TRIGGER_FAILED` |
 | Surcharge paused | `surchargePaused()` | base | reason `SURCHARGE_PAUSED` |
 | RiskEngine fails | `ok`/length | unchanged | `Alert(RISK_FAILED)`; no hedge/range events this swap |
-| Callee returns a huge payload (returnbomb) | `returndatasize()` checked before copying | base | as for the wrong length |
+| Callee returns a huge payload (returnbomb) | `SafeCall`: no output buffer, `returndatasize()` checked, at most the expected bytes copied | base | as for the wrong length |
+| Swapper sends too little gas for the full cap | `SafeCall` pre-check `gasleft() < cap·64/63 + 5000` | — | **swap reverts** `SafeCall__InsufficientGas` |
 
-Checks: in every row the user's swap succeeds (I4 runs each row against `FailureModes`).
+Checks: in every row except the last the user's swap succeeds (I4 runs each row against `FailureModes`). The last row is deliberate: a dependency can never make a swap revert, but a swapper can't starve the oracle or trigger call to fail it open and skip the surcharge (threat T22).
 
 ## S5 USDC deposit
 
@@ -155,8 +159,8 @@ sequenceDiagram
     participant K as Risk
     H-->>HK: HedgeIntentRaised{deltaBook, hedge, gap, band}
     HK->>VN: resize perp to −deltaBook (taker)
-    HK->>R: report(HedgeReport{position, equity, funding, ts, nonce}, sig)
-    R->>R: signature, nonce↑, ts monotonic, |Δequity|, |Δposition| within bounds
+    HK->>R: report(HedgeReport{position, equity, marginBalance, funding, cumDeposits, cumWithdrawals, ts, nonce}, sig)
+    R->>R: signature, nonce↑, ts monotonic, |Δequity|, |Δposition| within bounds, cumulative counters never decrease
     R->>K: setHedgePosition(position)
 ```
 
@@ -187,18 +191,24 @@ sequenceDiagram
     participant HK as HedgeKeeper
     participant VN as Venue
     participant S as Strategy
-    LP->>V: requestRedeem(shares, receiver) → id (shares moved into vault custody)
+    LP->>V: requestRedeem(shares, receiver) → id (shares moved into vault custody; requestedAt = now)
     HK->>V: pendingShares() → USDC needed
     HK->>VN: reduce the hedge first
     HK->>S: reducePosition(usdcNeeded, params) (remove liquidity, swap ETH→USDC externally)
-    HK->>V: processQueue(maxRequests)
+    alt head processed within maxQueueDelay
+        HK->>V: processQueue(maxRequests) (KEEPER_ROLE)
+    else head overdue (isOverdue(head))
+        LP->>V: processQueue(maxRequests) (anyone)
+    end
     V->>V: FIFO: assets = previewRedeem(shares) at current NAV; stop at the first unpayable
-    V->>S: payWithdrawal(vault, assets); reservedAssets += assets
+    V->>S: payWithdrawal(vault, assets); reservedAssets += assets; processedAt = now
     LP->>V: claim(id)
     V-->>LP: USDC (RedeemClaimed)
 ```
 
 Checks: locked shares can't be transferred or redeemed twice. Requests are processed strictly in order. Claims pay exactly the processed amount. There is no cancellation. `reservedAssets` is excluded from `totalAssets()`.
+
+**Maximum queue time.** `maxQueueDelay` (default 24 h, timelock-settable within 1 h–7 d) is the target from `requestedAt` to `processedAt`. While the head request is overdue, `processQueue` is open to anyone, so a dead keeper can't hold LPs hostage; it still pays only what the strategy's idle USDC covers. The monitor alerts when any request is overdue. Checks: a non-keeper call reverts `NotKeeperAndNotOverdue` before the deadline and succeeds after it; `isOverdue` flips exactly at `requestedAt + maxQueueDelay + 1`.
 
 ## S10 Fallback pull / restore
 
@@ -208,8 +218,7 @@ sequenceDiagram
     participant G as GuardianC
     participant H as Hook
     participant S as Strategy
-    M->>G: escalate(SURCHARGE_OFF_FALLBACK) (kept share < 50% or flagged markout < 0)
-    G->>H: setSurchargePaused(true)
+    M->>G: activateFallback(reason) (flagged markout < 0, kept share < 50%, or oracle age > 2 s sustained)
     G->>S: setFallbackActive(true)
     loop each hour
         M->>M: r = σ_1h / σ_fee,24h (off-chain)
@@ -221,18 +230,36 @@ sequenceDiagram
     end
 ```
 
-Checks: `pull()` reverts unless the fallback is active. A pull→restore round trip conserves value minus costs (E4). Pulled capital stays in the strategy; nothing goes to lending in v1.
+Checks: `pull()` reverts unless the fallback is active. `restore()` reverts in exit mode. A pull→restore round trip conserves value minus costs (E4). Pulled capital stays in the strategy; nothing goes to lending in v1.
 
-## S11 Kill-switch escalation and guardian actions
+## S11 Guardian flags: tighten and relax
 
-| From → to | Trigger (Route v1 §5) | Applied by GuardianC |
-|---|---|---|
-| NORMAL → K_REDUCED | kept share of flagged volume < 75% for 2 weeks | `Hook.setMaxMultiplier(1.5e18)` |
-| → SURCHARGE_OFF_FALLBACK | kept share < 50%, or flagged 60 s markout < 0 for 2 weeks | `Hook.setSurchargePaused(true)`; `Strategy.setFallbackActive(true)` |
-| → DEPOSITS_PAUSED | rolling 30-day hedged P&L < 0 for 2 months | `Vault.setDepositsPaused(true)` |
-| → EXIT | rolling 90-day hedged P&L < 0, CI excludes 0 | deposits paused; `Strategy.pull()`; withdrawals stay open |
+Four **independent** flags in `GuardianC` (no ordering between them). Each has its own Route v1 §5 trigger and its own target. Setting one never changes another, except that `enterExit` also pauses deposits.
 
-Escalation: `escalate(to)` by GUARDIAN_ROLE or MONITOR_ROLE, upward only. De-escalation: `deescalate(to)` by the timelock, downward only. Checks: the guardian can't raise k, unpause or deactivate the fallback (F3).
+| Flag | Trigger (monitor, Route v1 §5) | Tighten (GUARDIAN or MONITOR) → applied to | Relax (timelock only) |
+|---|---|---|---|
+| `surchargeMode` NORMAL → REDUCED | kept share of flagged volume < 75% for 2 weeks | `tightenSurcharge(REDUCED)` → `Hook.setMaxMultiplier(reducedMultiplierWad)` (1.5×) | `relaxSurcharge(NORMAL)` |
+| `surchargeMode` → OFF | kept share < 50% | `tightenSurcharge(OFF)` → `Hook.setSurchargePaused(true)` | `relaxSurcharge(REDUCED or NORMAL)` |
+| `fallbackActive` | flagged 60 s markout < 0 over 2 weeks; kept share < 50%; oracle age > 2 s sustained | `activateFallback` → `Strategy.setFallbackActive(true)` | `deactivateFallback` |
+| `depositsPaused` | rolling 30-day hedged P&L < 0 for 2 consecutive months | `pauseDeposits` → `Vault.setDepositsPaused(true)` | `unpauseDeposits` |
+| `exitMode` | rolling 90-day hedged P&L < 0, 95% CI excludes 0 | `enterExit` → `Strategy.setExitMode(true)` (pulls liquidity, blocks `restore`) + deposits paused; withdrawals stay open | `leaveExit` (deposits stay paused until `unpauseDeposits`) |
+
+```mermaid
+sequenceDiagram
+    participant M as Monitor
+    participant G as GuardianC
+    participant X as Hook / Strategy / Vault
+    participant TL as Timelock
+    M->>G: tightenSurcharge(REDUCED, reason)
+    G->>X: Hook.setMaxMultiplier(1.5e18)  (same tx)
+    G-->>M: SurchargeModeSet(NORMAL, REDUCED)
+    M->>G: pauseDeposits(reason)
+    G->>X: Vault.setDepositsPaused(true)  (surcharge mode unchanged)
+    TL->>G: unpauseDeposits(reason)
+    G->>X: Vault.setDepositsPaused(false)
+```
+
+Checks: each flag changes only its own target. `tightenSurcharge` reverts `NotTightening` unless the mode goes up; `relaxSurcharge` reverts `NotRelaxing` unless it goes down. The guardian and monitor can't call any relax function (F3). The target's state equals the flag after every call (T21).
 
 ## S12 Parameter change through the timelock
 
@@ -249,3 +276,29 @@ sequenceDiagram
 ```
 
 Includes swapping the trigger (`setTrigger`) without redeploying the pool, and changing W/moveBps/k on the trigger. Checks: no setter is callable except through the timelock (or the guardian for its risk-reducing subset), and bounds hold (k ≤ 2.0, W ∈ {1, 2, 5, 12}, buffer 10–20%).
+
+## S13 Hedge margin transfer strategy ↔ venue
+
+No on-chain Reserve in v1: margin is vault capital. It sits on the venue (counted in `hedgeEquity`) or in the strategy (counted in `idleUsdc`), and NAV counts USDC in transit exactly once.
+
+```mermaid
+sequenceDiagram
+    participant HK as HedgeKeeper
+    participant S as Strategy
+    participant VN as Venue (Hyperliquid)
+    participant R as Reporter
+    Note over HK: margin below the top-up rule (README §11 F5), or above target
+    alt top-up
+        HK->>S: sendMarginToVenue(amount) (KEEPER_ROLE, ≤ maxMarginTransferUsdc, venue set)
+        S->>VN: USDC to venueDepositAddress; marginSent += amount
+        S-->>HK: MarginSentToVenue(venue, amount, marginSent)
+    else withdraw margin (e.g. to refill the buffer for the queue)
+        HK->>VN: withdraw USDC to the keeper
+        HK->>S: returnMarginFromVenue(amount) (USDC pulled from keeper); marginReturned += amount
+        S-->>HK: MarginReturnedFromVenue(from, amount, marginReturned)
+    end
+    HK->>R: report(... marginBalance, cumulativeDeposits, cumulativeWithdrawals ...)
+    Note over S: marginInTransit = (marginSent − cumDeposits) + (cumWithdrawals − marginReturned)
+```
+
+Checks: transfers above the cap revert `MarginTransferTooLarge`; sending with no venue address reverts `VenueNotSet`. While USDC is in transit, `nav().marginInTransit` holds it and NAV is unchanged by the transfer. Reports with a decreasing cumulative counter revert `CumulativeDecreased`. In exit mode only `returnMarginFromVenue` is useful; sending margin is still allowed so the hedge can be closed safely.
