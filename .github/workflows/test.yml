@@ -43,6 +43,32 @@ jobs:
       - name: Run tests
         run: forge test -vvv
 
+  differential:
+    name: Differential fuzz vs Python references (ffi)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # test/differential/ runs only in the `diff` profile (ffi on); other profiles exclude it.
+    env:
+      FOUNDRY_PROFILE: diff
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      - name: Python version
+        run: python3 --version
+
+      - name: Differential tests
+        run: forge test -vvv
+
   coverage:
     name: Coverage (>= 90% lines on src/)
     runs-on: ubuntu-latest
