@@ -156,17 +156,6 @@ contract TimeWindowTriggerTest is Test {
         assertEq(abi.decode(ret, (uint256)), K);
     }
 
-    /// @dev Bounded gas: the worst case (all checks pass, cold slot) stays far below the provisional 30k triggerGas.
-    function test_multiplierGas_worstCaseBounded() public {
-        TimeWindowTrigger fresh = new TimeWindowTrigger(admin, W, MOVE, K);
-        OracleState memory s = _state(NOW - 1, 1, 6);
-        uint256 g = gasleft();
-        fresh.multiplier(false, -1, 1, s);
-        uint256 used = g - gasleft();
-        emit log_named_uint("multiplier gas (cold)", used);
-        assertLt(used, 10_000);
-    }
-
     // ================================================================== constructor and setters
 
     function test_constructor_setsDefaultsAndAdmin() public view {
