@@ -4,6 +4,8 @@ pragma solidity 0.8.39;
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -15,13 +17,26 @@ import {BaseHook} from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
 
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
-import {FEE_REASON_BASE, HookConfig, WAD} from "./interfaces/CuratedTypes.sol";
+import {
+    FEE_REASON_BASE,
+    FEE_REASON_ORACLE_FAILED,
+    FEE_REASON_ORACLE_STALE,
+    FEE_REASON_SURCHARGED,
+    FEE_REASON_SURCHARGE_PAUSED,
+    FEE_REASON_TRIGGER_FAILED,
+    HookConfig,
+    ORACLE_READ_RETURN_LENGTH,
+    OracleState,
+    TRIGGER_RETURN_LENGTH,
+    WAD
+} from "./interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "./interfaces/ICuratedHook.sol";
 import {IPriceOracle} from "./interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "./interfaces/IToxicityTrigger.sol";
 import {Roles} from "./interfaces/Roles.sol";
 import {FeeClamp} from "./libraries/FeeClamp.sol";
+import {SafeCall} from "./libraries/SafeCall.sol";
 
 /// @title CuratedHook — the Curated Liquidity Hook (v1) for the native-ETH/USDC dynamic-fee pool
 /// @notice One pool per hook. v1 permissions exactly: beforeInitialize, afterInitialize, beforeAddLiquidity,
@@ -33,16 +48,41 @@ import {FeeClamp} from "./libraries/FeeClamp.sol";
 ///        `beforeInitialize` (admin-only init, full PoolKey match, registered strategy, one pool) and binding in
 ///        `afterInitialize`; setters with access control and events (the guardian rules from ICuratedHook).
 ///      - D2: liquidity gate in `_beforeAddLiquidity` / `_beforeRemoveLiquidity` (only the StrategyManager).
-///      - D3: `_price` — oracle and trigger through `SafeCall.staticcallExact`, fee via `FeeClamp` (fail-open).
+///      - D3: `_price` — oracle and trigger through `SafeCall.staticcallExact`, fee via `FeeClamp` (fail-open);
+///        the pricing of each swap goes to transient storage for afterSwap.
 ///      - D4: `_afterSwap` — `SafeCall.callExact` to `IRiskEngine.recordSwap`, events.
 ///      - D5: parameter bounds (gas caps, integrator margin) in the setters.
 ///      Every external call the hook makes goes through `src/libraries/SafeCall.sol` (from D3). Call-out targets are
 ///      held in storage (timelock-settable) and their gas caps in `HookConfig`, so D3/D4 need no layout change.
 contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
+    /// @notice Result of the fail-open pricing for one swap (D3), handed to afterSwap (D4).
+    /// @param fee LP fee in pips actually charged (before OVERRIDE_FEE_FLAG).
+    /// @param multiplierWad Effective multiplier: the trigger's m capped at maxMultiplierWad; 1e18 on any fallback.
+    /// @param reason FEE_REASON_* code.
+    /// @param oracleOk The oracle returned exactly 192 bytes with valid values (staleness not included).
+    /// @param oracleAge block.timestamp − oracle timestamp (0 for a timestamp up to MAX_ORACLE_FUTURE_DRIFT ahead);
+    ///        0 when !oracleOk.
+    /// @param oraclePrice Oracle price (USDC/ETH, 1e18); 0 when !oracleOk.
+    struct Pricing {
+        uint24 fee;
+        uint256 multiplierWad;
+        uint8 reason;
+        bool oracleOk;
+        uint256 oracleAge;
+        uint256 oraclePrice;
+    }
 
     /// @notice Required tick spacing of the bound pool (ARCHITECTURE §3).
     int24 public constant TICK_SPACING = 60;
+
+    /// @notice An oracle timestamp more than this many seconds ahead of block.timestamp is invalid (ORACLE_FAILED).
+    /// @dev = A1 `PriceOracle.MAX_MAX_FUTURE_DRIFT` (5 s): the oracle rejects updates further ahead than its
+    ///      maxFutureDrift (default 1 s, timelock may raise it to at most 5 s), so a later timestamp can only come
+    ///      from a faulty or compromised oracle. Without the bound such a timestamp would never go stale.
+    uint256 public constant MAX_ORACLE_FUTURE_DRIFT = 5;
 
     /// @notice USDC, currency1 of the only pool this hook accepts (currency0 is native ETH).
     Currency public immutable usdc;
@@ -55,6 +95,15 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     bool internal _surchargePaused;
     PoolKey internal _poolKey;
     PoolId internal _poolId;
+
+    // Pricing of the current swap, written by every beforeSwap and read by afterSwap of the same swap (D4). EIP-1153
+    // transient storage: cleared at the end of the transaction. Only meaningful inside a swap.
+    uint24 internal transient _tFee;
+    uint256 internal transient _tMultiplierWad;
+    uint8 internal transient _tReason;
+    bool internal transient _tOracleOk;
+    uint256 internal transient _tOracleAge;
+    uint256 internal transient _tOraclePrice;
 
     /// @param pm The v4 PoolManager.
     /// @param admin Initial DEFAULT_ADMIN_ROLE holder (the deployer; hands over to the timelock in S1).
@@ -145,13 +194,16 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     }
 
     /// @inheritdoc ICuratedHook
-    /// @dev D1 stub: the base fee (D3 replaces `_price` with the fail-open oracle/trigger pricing).
+    /// @dev Exactly the beforeSwap pricing (`_price`), against the current pool price. Never reverts because of the
+    ///      oracle or the trigger; like a swap it reverts `SafeCall__InsufficientGas` if the caller supplies too
+    ///      little gas to forward the full caps.
     function quoteFee(bool zeroForOne, int256 amountSpecified)
         external
         view
         returns (uint24 feePips, uint256 multiplierWad, uint8 reason)
     {
-        return _price(zeroForOne, amountSpecified);
+        Pricing memory p = _price(zeroForOne, amountSpecified);
+        return (p.fee, p.multiplierWad, p.reason);
     }
 
     // ================================================================== setup
@@ -282,15 +334,22 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         return this.beforeRemoveLiquidity.selector;
     }
 
-    /// @dev Returns `_price(...)` with OVERRIDE_FEE_FLAG. D3 fills `_price`; D4 may carry its result to afterSwap.
+    /// @dev Fail-open pricing (ARCHITECTURE §5): returns `_price(...).fee | OVERRIDE_FEE_FLAG` and records the pricing
+    ///      in transient storage for afterSwap. Never reverts because of the oracle or the trigger; reverts
+    ///      `SafeCall__InsufficientGas` only when the swap itself carries too little gas (T22).
     function _beforeSwap(address, PoolKey calldata, SwapParams calldata params, bytes calldata)
         internal
-        view
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        (uint24 fee,,) = _price(params.zeroForOne, params.amountSpecified);
-        return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, fee | LPFeeLibrary.OVERRIDE_FEE_FLAG);
+        Pricing memory p = _price(params.zeroForOne, params.amountSpecified);
+        _tFee = p.fee;
+        _tMultiplierWad = p.multiplierWad;
+        _tReason = p.reason;
+        _tOracleOk = p.oracleOk;
+        _tOracleAge = p.oracleAge;
+        _tOraclePrice = p.oraclePrice;
+        return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, p.fee | LPFeeLibrary.OVERRIDE_FEE_FLAG);
     }
 
     /// @dev D4: fail-open `SafeCall.callExact` to `IRiskEngine.recordSwap`, then SwapClassified / HedgeIntentRaised /
@@ -306,9 +365,90 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
 
     // ================================================================== internals
 
-    /// @dev Fee for a swap. D1 stub: the base fee at 1x. D3: oracle → staleness → trigger → FeeClamp, fail-open.
-    function _price(bool, int256) internal view returns (uint24 feePips, uint256 multiplierWad, uint8 reason) {
-        return (_config.baseFee, WAD, FEE_REASON_BASE);
+    /// @dev The fail-open pricing shared by beforeSwap and quoteFee (ARCHITECTURE §5, ICuratedHook NatSpec):
+    ///      1. oracle `read()` through `SafeCall.staticcallExact` (oracleGas cap, exactly 192 bytes), then value checks
+    ///         (`_validOracle`); failure → base fee, ORACLE_FAILED;
+    ///      2. surcharge paused → base fee, SURCHARGE_PAUSED (takes precedence; the oracle outcome is still recorded
+    ///         so afterSwap can report age and alerts);
+    ///      3. age > maxOracleAge → base fee, ORACLE_STALE;
+    ///      4. trigger `multiplier()` through `SafeCall.staticcallExact` (triggerGas cap, exactly 32 bytes) with the
+    ///         pre-swap pool price; failure → base fee, TRIGGER_FAILED;
+    ///      5. fee = FeeClamp.fee(baseFee, m, maxMultiplierWad, minFee, maxFee); SURCHARGED iff capped m > 1x.
+    ///      The pool price is read from the PoolManager with StateLibrary (extsload) directly, not through SafeCall:
+    ///      the PoolManager is the trusted caller of this callback, not a swappable dependency (SafeCall's scope is the
+    ///      oracle, the trigger and afterSwap's call-outs, §5).
+    function _price(bool zeroForOne, int256 amountSpecified) internal view returns (Pricing memory p) {
+        uint24 baseFee = _config.baseFee;
+        p.fee = baseFee;
+        p.multiplierWad = WAD;
+
+        (bool ok, bytes memory data) = SafeCall.staticcallExact(
+            address(_oracle), _config.oracleGas, abi.encodeCall(IPriceOracle.read, ()), ORACLE_READ_RETURN_LENGTH
+        );
+        OracleState memory o;
+        if (ok) {
+            o = abi.decode(data, (OracleState));
+            ok = _validOracle(o);
+        }
+        if (ok) {
+            p.oracleOk = true;
+            p.oraclePrice = o.price;
+            p.oracleAge = block.timestamp > o.timestamp ? block.timestamp - o.timestamp : 0;
+        }
+
+        if (_surchargePaused) {
+            p.reason = FEE_REASON_SURCHARGE_PAUSED;
+            return p;
+        }
+        if (!ok) {
+            p.reason = FEE_REASON_ORACLE_FAILED;
+            return p;
+        }
+        if (p.oracleAge > _config.maxOracleAge) {
+            p.reason = FEE_REASON_ORACLE_STALE;
+            return p;
+        }
+
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(_poolId);
+        (ok, data) = SafeCall.staticcallExact(
+            address(_trigger),
+            _config.triggerGas,
+            abi.encodeCall(IToxicityTrigger.multiplier, (zeroForOne, amountSpecified, sqrtPriceX96, o)),
+            TRIGGER_RETURN_LENGTH
+        );
+        if (!ok) {
+            p.reason = FEE_REASON_TRIGGER_FAILED;
+            return p;
+        }
+
+        uint256 m = abi.decode(data, (uint256));
+        uint256 cap = _config.maxMultiplierWad;
+        if (m > cap) m = cap;
+        p.multiplierWad = m;
+        p.fee = FeeClamp.fee(baseFee, m, cap, _config.minFee, _config.maxFee);
+        p.reason = m > WAD ? FEE_REASON_SURCHARGED : FEE_REASON_BASE;
+    }
+
+    /// @dev The pricing recorded by the current swap's beforeSwap (transient). Only meaningful inside a swap, i.e. in
+    ///      afterSwap (D4); outside a swap it holds the last swap of this transaction, or zeros.
+    function _swapPricing() internal view returns (Pricing memory p) {
+        p = Pricing({
+            fee: _tFee,
+            multiplierWad: _tMultiplierWad,
+            reason: _tReason,
+            oracleOk: _tOracleOk,
+            oracleAge: _tOracleAge,
+            oraclePrice: _tOraclePrice
+        });
+    }
+
+    /// @dev Semantic checks after decoding (fail-open, §5): non-zero price and timestamp, sqrtPriceX96 within v4's
+    ///      [MIN_SQRT_PRICE, MAX_SQRT_PRICE), timestamp at most MAX_ORACLE_FUTURE_DRIFT ahead, direction ∈ {-1, 0, 1}.
+    function _validOracle(OracleState memory o) internal view returns (bool) {
+        int256 d = o.lastMove.direction;
+        return o.price != 0 && o.timestamp != 0 && o.timestamp <= block.timestamp + MAX_ORACLE_FUTURE_DRIFT
+            && o.sqrtPriceX96 >= TickMath.MIN_SQRT_PRICE && o.sqrtPriceX96 < TickMath.MAX_SQRT_PRICE && d >= -1
+            && d <= 1;
     }
 
     /// @dev Reverts `CuratedHook__NotStrategyManager(sender)` unless `sender` is the registered StrategyManager.

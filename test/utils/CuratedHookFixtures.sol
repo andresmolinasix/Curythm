@@ -35,9 +35,11 @@ abstract contract CuratedHookFixtures is Fixtures {
     /// @notice IStrategyManager view mock (not registered on the hook).
     MockStrategyManager internal strategyViews;
 
-    /// @notice Default HookConfig (ARCHITECTURE §12): base 3000 pips, fees clamped to [2400, 6000] (0.8x–2x),
-    ///         k = 2.0, oracle alert 330 s < hard max 360 s, gas caps 12k / 11k / 73k (budget caps; D5 sets the final
-    ///         ones), pool-vs-oracle alert at 10 bps.
+    /// @notice Default HookConfig for tests against the MOCKS: base 3000 pips, fees clamped to [2400, 6000]
+    ///         (0.8x–2x), k = 2.0, oracle alert 330 s < hard max 360 s, pool-vs-oracle alert at 10 bps.
+    ///         Gas caps are generous (50k / 50k / 150k): the mocks keep unpacked state (MockPriceOracle.read touches
+    ///         7 cold slots ≈ 15k), unlike the real A1/B1/C2 contracts the budget caps (12k / 11k / 73k, D5) are sized
+    ///         for. Tests with the real contracts set `budgetHookConfig()`.
     function defaultHookConfig() internal pure virtual returns (HookConfig memory) {
         return HookConfig({
             baseFee: 3000,
@@ -46,11 +48,20 @@ abstract contract CuratedHookFixtures is Fixtures {
             maxMultiplierWad: 2e18,
             oracleAlertAge: 330,
             maxOracleAge: 360,
-            oracleGas: 12_000,
-            triggerGas: 11_000,
-            riskGas: 73_000,
+            oracleGas: 50_000,
+            triggerGas: 50_000,
+            riskGas: 150_000,
             maxPoolOracleDeviationBps: 10
         });
+    }
+
+    /// @notice The default config with the budget gas caps of ARCHITECTURE §12 (12k / 11k / 73k), for the real
+    ///         A1 / B1 / C2 contracts. D5 sets the final caps.
+    function budgetHookConfig() internal pure virtual returns (HookConfig memory c) {
+        c = defaultHookConfig();
+        c.oracleGas = 12_000;
+        c.triggerGas = 11_000;
+        c.riskGas = 73_000;
     }
 
     /// @notice Deploys everything with CuratedHook, registers `strategy`, initializes and seeds the pool.

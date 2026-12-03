@@ -27,7 +27,6 @@ import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
 
 import {V1_FLAGS} from "../mocks/NoOpV1Hook.sol";
 import {CuratedHookFixtures} from "../utils/CuratedHookFixtures.sol";
-import {HookMiner} from "../utils/HookMiner.sol";
 
 /// @notice D1: CuratedHook construction, v1 permissions and pool initialization checks (owner decision 2026-12-03:
 ///         admin-only init, full PoolKey match, registered strategy, one pool).
@@ -301,32 +300,17 @@ contract CuratedHookInitTest is CuratedHookFixtures {
         );
     }
 
-    /// @dev Expects the constructor to revert CuratedHook__ParameterOutOfBounds for these args. Mining runs inside
-    ///      `mineAndDeploy`, an external call, so each mining loop gets fresh memory (five loops in one frame ran out
-    ///      of memory under the unoptimized coverage build).
+    /// @dev Expects the constructor to revert CuratedHook__ParameterOutOfBounds for these args. No address mining
+    ///      (it ran out of gas/memory under the unoptimized coverage build): the creation code runs directly at a fixed
+    ///      address whose low 14 bits are exactly V1_FLAGS (`vm.etch` + call), so BaseHook's address check passes and
+    ///      the revert data is our constructor's.
     function _expectConstructorRevert(bytes memory args) internal {
-        vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
-        this.mineAndDeploy(args);
-    }
-
-    /// @dev Mines a v1-flag address for these args (BaseHook's address check passes, so a revert is ours) and deploys.
-    function mineAndDeploy(bytes calldata args) external returns (address) {
-        bytes memory initCode = abi.encodePacked(type(CuratedHook).creationCode, args);
-        (, bytes32 salt) = HookMiner.find(address(this), V1_FLAGS, initCode, HOOK_MINER_MAX_LOOP);
-        return this.deployWithSalt(salt, args);
-    }
-
-    /// @dev `new` needs typed constructor args, so they are passed encoded and decoded here.
-    function deployWithSalt(bytes32 salt, bytes calldata args) external returns (address) {
-        (
-            IPoolManager pm,
-            address admin,
-            Currency u,
-            IPriceOracle o,
-            IToxicityTrigger t,
-            IRiskEngine r,
-            HookConfig memory c
-        ) = abi.decode(args, (IPoolManager, address, Currency, IPriceOracle, IToxicityTrigger, IRiskEngine, HookConfig));
-        return address(new CuratedHook{salt: salt}(pm, admin, u, o, t, r, c));
+        address ctorAddr =
+            address((uint160(uint256(keccak256("CuratedHook.ctor"))) & ~uint160(Hooks.ALL_HOOK_MASK)) | V1_FLAGS);
+        vm.etch(ctorAddr, abi.encodePacked(type(CuratedHook).creationCode, args));
+        (bool ok, bytes memory err) = ctorAddr.call("");
+        assertFalse(ok, "constructor must revert");
+        assertEq(err, abi.encodeWithSelector(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector));
+        vm.etch(ctorAddr, "");
     }
 }
