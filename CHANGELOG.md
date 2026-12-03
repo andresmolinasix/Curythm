@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### B2 GapTrigger
+- B2: `GapTrigger` (`src/GapTrigger.sol`), an `IToxicityTrigger` for the research Step 4 fee-relative deviation: d = −sign(q)·(P_pool − P_ref)/P_ref, x = d − fee, m = k iff x > δ (strict), else 1x. P_pool from the swap's pre-swap `sqrtPriceX96`; P_ref = `oracle.price`; fee = immutable `baseFeePips` (must equal `HookConfig.baseFee`; protocol fee assumed 0). δ in signed pips, no default, bounded [−1_000, 2_000] (owner decision); k ∈ [1.0, 2.0]; both timelock-settable with events. Exact integer comparison, never reverts; worst case 3,711 gas in-cap (budget 4k, cap 8k). Matches the research definition on 280 real Base swaps (fixture) and the Python reference under ffi fuzz; 100% coverage.
+
+## Report
+
 ### C2 RiskEngine
 - `src/RiskEngine.sol` implements the frozen `IRiskEngine` (unchanged). `recordSwap`: hook only; flagged/unflagged volume (|amount1|, USDC) and LP fee (input × feePips; ETH fees at the oracle price, or the pool price after the swap if the oracle read failed); oracle-alert (age > `oracleAlertAge`, failed reads excluded), oracle-stale (`FEE_REASON_ORACLE_STALE`) and fail-open (oracle or trigger failed) counters; Δ_book = position Δ (rounded up, `LPMath`) + idle ETH; band = `bandEthPer10k` × LP position value (rounded down) / $10K; `RISK_FLAG_HEDGE_NEEDED` when |Δ_book + hedge| > band; `RISK_FLAG_LEFT_RANGE` when the previous swap's tick was in [tickLower, tickUpper) and this one is not. One position, no loops, no book functions. Returns exactly 192 bytes.
 - Storage: five packed slots read per swap (S0 config: hook, band, alert age; S1 counters, lastUpdate, lastTick; S2 volumes and fees; S3 last sqrtPrice and hedge; S4 position and idle ETH), three written (S1–S3). Δ_book is not stored: `riskState().deltaBook`, `deltaBookAt` and `hedgeBand()` compute it from S3 + S4.
