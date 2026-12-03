@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### C1 LPMath
+- `src/libraries/LPMath.sol`: port of `test/reference/lp_math.py`. Human/WAD layer (amounts, value, xMax, liquidityFromValue, Δ, Γ, cash gamma, LVR rate, σ_fee, book lActive/Δ/Γ, strip bucket weights) and raw layer for an on-chain position at `sqrtPriceX96` via v4 `TickMath`/`SqrtPriceMath` (amounts, Δ, value, Γ, cash gamma; ETH/USDC 18/6 pool orientation).
+- Rounding (review checklist §2 Maths): amounts, values, `xMax` and `liquidityFromValue` round down; Δ, Γ, cash gamma (and the strip bucket weights, a Δ decomposition) round toward the larger magnitude; `lvrRate` (a cost) rounds up; `sigmaFee` (a metric) floors. Every √ and division has a stated direction; products and divisions use v4-core `FullMath`, √ uses OZ `Math.sqrt`.
+- Fixture: every value in `test/fixtures/vectors.json` within 0.1% of `reference` (`test/unit/LPMathVectors.t.sol`, default profile), including rebalancing `hedgeTradeEth` via the fixture's band rule in the test (C3 owns the real hedge-band logic).
+- Unit tests (range edges, reverts, raw layer vs `SqrtPriceMath`, `sqrtWad`, rounding pins against exact values) and property fuzz (value identity, Greek signs, Δ monotone, continuity at bounds, raw vs WAD layer, `sqrtWad` exact floor).
+- `diff/` (profile `diff`): differential fuzz vs `lp_math.py` (`LPMathDifferential.t.sol`) and rounding-direction fuzz vs exact references (`LPMathRounding.t.sol`: Python `Decimal` at 80 digits, `Fraction` for the raw Greeks) through `test/reference/lp_math_ffi.py`.
+
 ### Process and backlog (owner decisions 2026-12-03)
 - CLAUDE.md: never `git commit -a` / `git add -A` / `git add .`, always explicit paths; merge order C → B → A → F → D → E applies to Solidity lanes, G and H merge as soon as accepted (G before H).
 - BACKLOG D4: a gas test on the swap path that emits `HedgeIntentRaised`. G1/H1: streaming day reads and peak memory per day. H1: manifest with source paths, checksums and push settings. H4: 2026-11-21 (a Saturday) is never used alone for elasticity conclusions.
