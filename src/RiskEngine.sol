@@ -19,6 +19,7 @@ import {
 } from "./interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "./interfaces/ICuratedHook.sol";
 import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
+import {HedgeBand} from "./libraries/HedgeBand.sol";
 import {LPMath} from "./libraries/LPMath.sol";
 
 /// @title RiskEngine — cheap per-swap accumulators, Δ_book and hedge band (ARCHITECTURE §2, §4, §10; BACKLOG C2)
@@ -199,8 +200,8 @@ contract RiskEngine is IRiskEngine, AccessControl {
         (uint256 deltaPos, uint256 capitalWad) = _positionDeltaAndCapital(pos, record.sqrtPriceX96After);
         int256 deltaBook = SafeCast.toInt256(deltaPos + pos.idleEth);
         uint256 band = FullMath.mulDiv(cfg.bandEthPer10kWad, capitalWad, TEN_K_USDC_WAD);
-        int256 gap = deltaBook + hedge;
-        if (_abs(gap) > band) flags |= RISK_FLAG_HEDGE_NEEDED;
+        // Single source of truth for the band rule (C3): |Δ_book + hedge| > band.
+        if (HedgeBand.isNeeded(deltaBook, hedge, band)) flags |= RISK_FLAG_HEDGE_NEEDED;
         // Left the range this swap: in [tickLower, tickUpper) after the previous swap, outside now.
         if (
             pos.liquidity != 0 && k.swapCount > COUNT_SENTINEL && _inRange(pos, k.lastTick)
