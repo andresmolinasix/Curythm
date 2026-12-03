@@ -14,11 +14,18 @@ Modes:
                                    -> amount0 (wei, 1e18), amount1 (USDC x 1e18), gamma, cashGamma
   liquidity_exact V0 P Pa Pb       -> floor(L x 1e18) computed exactly (Decimal, 80 significant digits), not
                                       through lp_math.py floats: checks LPMath's rounding direction.
+  single_exact L P Pa Pb           -> floor of x, y, value, xMax; ceil of delta, |gamma|, |cashGamma| (Decimal, 80
+                                      digits), all x 1e18: amounts must be <= them, Greeks >= them.
+  raw_greeks_exact s sb liquidityRaw (in range)
+                                   -> ceil of delta (amount0 from s to sb), |gamma|, |cashGamma| x 1e18, exact
+                                      rationals (Fraction): Greeks must be >= them.
 """
 import importlib.util
 import os
 import sys
-from decimal import ROUND_FLOOR, Decimal, getcontext, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, getcontext, localcontext
+from fractions import Fraction
+from math import ceil
 
 getcontext().prec = 60
 _here = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +60,33 @@ def liquidity_exact(V0: int, P: int, Pa: int, Pb: int) -> int:
         return int((d(V0) / den * Decimal(10) ** 18).to_integral_value(rounding=ROUND_FLOOR))
 
 
+def single_exact(L: int, P: int, Pa: int, Pb: int) -> list:
+    with localcontext() as ctx:
+        ctx.prec = 80
+        W = Decimal(10) ** 18
+        l, p, a, b = (Decimal(v) / W for v in (L, P, Pa, Pb))
+        if p <= a:
+            x, y = l * (1 / a.sqrt() - 1 / b.sqrt()), Decimal(0)
+        elif p >= b:
+            x, y = Decimal(0), l * (b.sqrt() - a.sqrt())
+        else:
+            x, y = l * (1 / p.sqrt() - 1 / b.sqrt()), l * (p.sqrt() - a.sqrt())
+        in_range = a < p < b
+        g = l / (2 * p * p.sqrt()) if in_range else Decimal(0)
+        cg = l * p.sqrt() / 2 if in_range else Decimal(0)
+        fl = lambda v: int((v * W).to_integral_value(rounding=ROUND_FLOOR))
+        ce = lambda v: int((v * W).to_integral_value(rounding=ROUND_CEILING))
+        return [fl(x), fl(y), fl(x * p + y), fl(l * (1 / a.sqrt() - 1 / b.sqrt())), ce(x), ce(g), ce(cg)]
+
+
+def raw_greeks_exact(s: int, sb: int, lraw: int) -> list:
+    q96 = 2**96
+    amount0 = Fraction(lraw * q96 * (sb - s), s * sb)
+    gamma = Fraction(lraw * 2**288, 2 * 10**12 * s**3)
+    cash = Fraction(lraw * s * 10**12, 2 * q96)
+    return [ceil(amount0), ceil(gamma), ceil(cash)]
+
+
 def main(argv):
     mode, a = argv[0], argv[1:]
     if mode == "single":
@@ -78,6 +112,12 @@ def main(argv):
         L = m.liquidity_raw_to_human(lraw)
         x, y = m.amounts(L, P, Pa, Pb)
         out = [x, y, m.gamma(L, P, Pa, Pb), m.cash_gamma(L, P, Pa, Pb)]
+    elif mode == "single_exact":
+        sys.stdout.write(encode_ints(single_exact(*(int(x) for x in a))))
+        return
+    elif mode == "raw_greeks_exact":
+        sys.stdout.write(encode_ints(raw_greeks_exact(*(int(x) for x in a))))
+        return
     elif mode == "liquidity_exact":
         sys.stdout.write(encode_ints([liquidity_exact(*(int(x) for x in a))]))
         return

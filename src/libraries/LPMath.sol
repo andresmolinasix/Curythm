@@ -3,23 +3,29 @@ pragma solidity 0.8.39;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 /// @title LPMath — concentrated-liquidity position math (port of test/reference/lp_math.py, README §2–§5)
 /// @notice Two layers:
-///         1. **Human / WAD layer** — a line-by-line port of `lp_math.py`. Every quantity is the human value × 1e18:
-///            P, Pa, Pb in USDC per ETH (the `CuratedTypes` price unit), L in human units √(ETH·USDC), ETH and USDC
-///            in whole units, rates per year. Greeks are from the LP's point of view: Δ ≥ 0, Γ ≤ 0.
+///         1. **Human / WAD layer** — a port of `lp_math.py`. Every quantity is the human value × 1e18: P, Pa, Pb in
+///            USDC per ETH (the `CuratedTypes` price unit), L in human units √(ETH·USDC), ETH and USDC in whole
+///            units, rates per year. Greeks are from the LP's point of view: Δ ≥ 0, Γ ≤ 0.
 ///         2. **Raw layer** — the same quantities for an on-chain position (`tickLower`, `tickUpper`, raw
 ///            `liquidity`) at a pool `sqrtPriceX96`, using v4-core `TickMath` and `SqrtPriceMath`. Pool orientation
 ///            is fixed by `CuratedTypes`: token0 = native ETH (18 decimals), token1 = USDC (6 decimals), so
 ///            P_human = (sqrtPriceX96 / 2^96)^2 · 1e12 and L_human = L_raw / 1e12.
-/// @dev Rounding: token amounts and values round down (conservative NAV). Γ and cash gamma round toward zero in
-///      magnitude. Results match `lp_math.py` to ~1e-15 relative on well-conditioned inputs; see the differential
-///      fuzz test (`test/differential/`, profile `diff`).
-///      Domain: prices must be > 0 and ranges must satisfy 0 < Pa < Pb. Prices up to ~1e30 WAD and L up to ~1e30
-///      WAD are safe from overflow (all products go through 512-bit `mulDiv`).
+/// @dev ROUNDING (design/review_checklist.md §2 Maths). Every √ and division is rounded in a stated direction:
+///      - **Down** (in favour of the vault): token amounts, `value`, `xMax`, `liquidityFromValue`, `amountsRaw`,
+///        `valueRaw`, and the price conversions they use.
+///      - **Toward the larger magnitude** (overstate risk): Δ (`delta`, `deltaBook`, `deltaRaw`), Γ (`gamma*`,
+///        `gammaBook`), cash gamma (`cashGamma*`) and the strip bucket weights (a decomposition of Δ by strike).
+///      - Floor (metrics, not balances or risk limits): `lvrRate`, `sigmaFee`. `lActive` is exact.
+///      Products and divisions use v4-core `FullMath` (`mulDiv` / `mulDivRoundingUp`); √ uses OZ `Math.sqrt` (v4-core
+///      has none). Results match `lp_math.py` to ~1e-15 relative on well-conditioned inputs (`diff/`, profile `diff`).
+///      Domain: prices must be > 0 and ranges must satisfy 0 < Pa < Pb. Prices and L up to ~1e30 WAD are safe from
+///      overflow (512-bit `mulDiv`).
 library LPMath {
     using SafeCast for uint256;
 
@@ -49,30 +55,49 @@ library LPMath {
     // ------------------------------------------------------------------------------------------------ helpers
 
     /// @notice √x for a WAD value, as a WAD value (floor).
-    /// @dev For callers. Inside this library the same expression is written inline as `Math.sqrt(x * WAD)`:
-    ///      `forge coverage` does not attribute statements that only call a same-file helper, which hid executed
-    ///      lines from the coverage gate.
     function sqrtWad(uint256 x) internal pure returns (uint256) {
         return Math.sqrt(x * WAD);
+    }
+
+    /// @dev √x for a WAD value, as a WAD value, rounded up or down.
+    function _sqrt(uint256 x, bool up) private pure returns (uint256) {
+        return Math.sqrt(x * WAD, up ? Math.Rounding.Ceil : Math.Rounding.Floor);
+    }
+
+    function _mulDiv(uint256 a, uint256 b, uint256 d, bool up) private pure returns (uint256) {
+        return up ? FullMath.mulDivRoundingUp(a, b, d) : FullMath.mulDiv(a, b, d);
     }
 
     function _checkRange(uint256 priceLower, uint256 priceUpper) private pure {
         if (priceLower == 0 || priceLower >= priceUpper) revert LPMath__InvalidRange(priceLower, priceUpper);
     }
 
-    /// @dev L·(1/√a − 1/√b) for √a ≤ √b (WAD in, WAD out): ETH held by L between prices a and b.
-    function _ethBetween(uint256 liquidity, uint256 sqrtA, uint256 sqrtB) private pure returns (uint256) {
-        return Math.mulDiv(Math.mulDiv(liquidity, sqrtB - sqrtA, sqrtA), WAD, sqrtB);
+    /// @dev L·(1/√a − 1/√b) for prices a < b (WAD): ETH held by L between a and b. `up`: √a down, √b up, divisions
+    ///      up (≥ exact). Down: √a up, √b down, divisions down (≤ exact; 0 if the rounded roots meet).
+    function _ethBetween(uint256 liquidity, uint256 a, uint256 b, bool up) private pure returns (uint256) {
+        uint256 sa = _sqrt(a, !up);
+        uint256 sb = _sqrt(b, up);
+        if (sb <= sa) return 0;
+        return _mulDiv(_mulDiv(liquidity, sb - sa, sa, up), WAD, sb, up);
     }
 
-    /// @dev L / (P·√P) in WAD (magnitude of 2Γ), from P and √P both WAD.
-    function _lOverP32(uint256 liquidity, uint256 price, uint256 sqrtPrice) private pure returns (uint256) {
-        return Math.mulDiv(Math.mulDiv(liquidity, WAD, price), WAD, sqrtPrice);
+    /// @dev L·(√b − √a) for prices a < b (WAD): USDC held by L between a and b, rounded as `up` says.
+    function _usdcBetween(uint256 liquidity, uint256 a, uint256 b, bool up) private pure returns (uint256) {
+        uint256 sa = _sqrt(a, !up);
+        uint256 sb = _sqrt(b, up);
+        if (sb <= sa) return 0;
+        return _mulDiv(liquidity, sb - sa, WAD, up);
+    }
+
+    /// @dev |Γ| = L / (2·P·√P) in WAD, rounded up (P and √P are the caller's, already rounded down or exact).
+    function _gammaMagnitude(uint256 liquidity, uint256 price, uint256 sqrtPrice) private pure returns (uint256) {
+        uint256 twice = FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(liquidity, WAD, price), WAD, sqrtPrice);
+        return (twice + 1) / 2;
     }
 
     // ------------------------------------------------------------------------- single position (human / WAD)
 
-    /// @notice (x ETH, y USDC) held by a position (README §3.1; `lp_math.amounts`).
+    /// @notice (x ETH, y USDC) held by a position, both rounded down (README §3.1; `lp_math.amounts`).
     /// @dev P ≤ Pa → all ETH; P ≥ Pb → all USDC.
     function amounts(uint256 liquidity, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
@@ -81,29 +106,25 @@ library LPMath {
     {
         _checkRange(priceLower, priceUpper);
         if (price == 0) revert LPMath__ZeroPrice();
-        uint256 sa = Math.sqrt(priceLower * WAD);
-        uint256 sb = Math.sqrt(priceUpper * WAD);
-        if (price <= priceLower) return (_ethBetween(liquidity, sa, sb), 0);
-        if (price >= priceUpper) return (0, Math.mulDiv(liquidity, sb - sa, WAD));
-        uint256 sp = Math.sqrt(price * WAD);
-        // Rounded √ is monotone, so sa ≤ sp ≤ sb holds here.
-        return (_ethBetween(liquidity, sp, sb), Math.mulDiv(liquidity, sp - sa, WAD));
+        if (price <= priceLower) return (_ethBetween(liquidity, priceLower, priceUpper, false), 0);
+        if (price >= priceUpper) return (0, _usdcBetween(liquidity, priceLower, priceUpper, false));
+        return (_ethBetween(liquidity, price, priceUpper, false), _usdcBetween(liquidity, priceLower, price, false));
     }
 
-    /// @notice Position value x·P + y in USDC (`lp_math.value`).
+    /// @notice Position value x·P + y in USDC, rounded down (`lp_math.value`).
     function value(uint256 liquidity, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
         pure
         returns (uint256)
     {
         (uint256 x, uint256 y) = amounts(liquidity, price, priceLower, priceUpper);
-        return Math.mulDiv(x, price, WAD) + y;
+        return FullMath.mulDiv(x, price, WAD) + y;
     }
 
-    /// @notice Maximum ETH the position can hold, L·(1/√Pa − 1/√Pb) (`lp_math.x_max`).
+    /// @notice Maximum ETH the position can hold, L·(1/√Pa − 1/√Pb), rounded down (`lp_math.x_max`).
     function xMax(uint256 liquidity, uint256 priceLower, uint256 priceUpper) internal pure returns (uint256) {
         _checkRange(priceLower, priceUpper);
-        return _ethBetween(liquidity, Math.sqrt(priceLower * WAD), Math.sqrt(priceUpper * WAD));
+        return _ethBetween(liquidity, priceLower, priceUpper, false);
     }
 
     /// @notice L for an in-range deposit of `capitalUsdc` at `price`: V0 / (2√P0 − √Pa − P0/√Pb)
@@ -121,31 +142,32 @@ library LPMath {
         if (!(priceLower < price && price < priceUpper)) {
             revert LPMath__PriceOutOfRange(price, priceLower, priceUpper);
         }
-        uint256 sp = Math.sqrt(price * WAD, Math.Rounding.Ceil);
-        uint256 sb = Math.sqrt(priceUpper * WAD, Math.Rounding.Ceil);
         // plus > minus always: ⌊√Pa⌋ ≤ ⌈√P⌉ (Pa < P) and ⌊P/⌈√Pb⌉⌋ ≤ P/√Pb < √P ≤ ⌈√P⌉ (P < Pb), so the
         // denominator is ≥ 1 wei even for a range a few wei wide (L then rounds down coarsely, never up).
-        uint256 plus = 2 * sp;
-        uint256 minus = Math.sqrt(priceLower * WAD) + Math.mulDiv(price, WAD, sb);
-        return Math.mulDiv(capitalUsdc, WAD, plus - minus);
+        uint256 plus = 2 * _sqrt(price, true);
+        uint256 minus = _sqrt(priceLower, false) + FullMath.mulDiv(price, WAD, _sqrt(priceUpper, true));
+        return FullMath.mulDiv(capitalUsdc, WAD, plus - minus);
     }
 
-    /// @notice Δ = ∂V/∂P = x (ETH) (`lp_math.delta`).
+    /// @notice Δ = ∂V/∂P = x (ETH), rounded UP (risk) (`lp_math.delta`).
     function delta(uint256 liquidity, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
         pure
-        returns (uint256 amountEth)
+        returns (uint256)
     {
-        (amountEth,) = amounts(liquidity, price, priceLower, priceUpper);
+        _checkRange(priceLower, priceUpper);
+        if (price == 0) revert LPMath__ZeroPrice();
+        if (price >= priceUpper) return 0;
+        return _ethBetween(liquidity, Math.max(price, priceLower), priceUpper, true);
     }
 
-    /// @notice Γ = −L / (2 P^{3/2}) ignoring range bounds (`lp_math.gamma` with Pa/Pb = None).
+    /// @notice Γ = −L / (2 P^{3/2}) ignoring range bounds, magnitude rounded UP (`lp_math.gamma` with Pa/Pb = None).
     function gammaUnbounded(uint256 liquidity, uint256 price) internal pure returns (int256) {
         if (price == 0) revert LPMath__ZeroPrice();
-        return -(_lOverP32(liquidity, price, Math.sqrt(price * WAD)) / 2).toInt256();
+        return -_gammaMagnitude(liquidity, price, _sqrt(price, false)).toInt256();
     }
 
-    /// @notice Γ = −L / (2 P^{3/2}) strictly inside (Pa, Pb), 0 outside (`lp_math.gamma`).
+    /// @notice Γ = −L / (2 P^{3/2}) strictly inside (Pa, Pb), 0 outside; magnitude rounded UP (`lp_math.gamma`).
     function gamma(uint256 liquidity, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
         pure
@@ -156,13 +178,15 @@ library LPMath {
         return gammaUnbounded(liquidity, price);
     }
 
-    /// @notice Cash gamma Γ·P² = −L√P/2 ignoring range bounds (`lp_math.cash_gamma` with Pa/Pb = None).
+    /// @notice Cash gamma Γ·P² = −L√P/2 ignoring range bounds, magnitude rounded UP
+    ///         (`lp_math.cash_gamma` with Pa/Pb = None).
     function cashGammaUnbounded(uint256 liquidity, uint256 price) internal pure returns (int256) {
         if (price == 0) revert LPMath__ZeroPrice();
-        return -(Math.mulDiv(liquidity, Math.sqrt(price * WAD), WAD) / 2).toInt256();
+        return -((FullMath.mulDivRoundingUp(liquidity, _sqrt(price, true), WAD) + 1) / 2).toInt256();
     }
 
-    /// @notice Cash gamma Γ·P² = −L√P/2 strictly inside (Pa, Pb), 0 outside (`lp_math.cash_gamma`).
+    /// @notice Cash gamma Γ·P² = −L√P/2 strictly inside (Pa, Pb), 0 outside; magnitude rounded UP
+    ///         (`lp_math.cash_gamma`).
     function cashGamma(uint256 liquidity, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
         pure
@@ -177,16 +201,16 @@ library LPMath {
 
     /// @notice Frictionless LVR bound ℓ = σ²·L·√P / 4, USDC per year, in range (`lp_math.lvr_rate`).
     function lvrRate(uint256 sigma, uint256 liquidity, uint256 price) internal pure returns (uint256) {
-        uint256 variance = Math.mulDiv(sigma, sigma, WAD);
-        return Math.mulDiv(Math.mulDiv(variance, liquidity, WAD), Math.sqrt(price * WAD), WAD) / 4;
+        uint256 variance = FullMath.mulDiv(sigma, sigma, WAD);
+        return FullMath.mulDiv(FullMath.mulDiv(variance, liquidity, WAD), sqrtWad(price), WAD) / 4;
     }
 
     /// @notice Fee-implied volatility σ_fee = √(4F / (L√P)) (README §5.3; `lp_math.sigma_fee`).
     /// @param feesPerYear F, USDC per year (WAD).
     function sigmaFee(uint256 feesPerYear, uint256 liquidity, uint256 price) internal pure returns (uint256) {
         if (price == 0) revert LPMath__ZeroPrice();
-        uint256 inner = Math.mulDiv(Math.mulDiv(4 * feesPerYear, WAD, liquidity), WAD, Math.sqrt(price * WAD));
-        return Math.sqrt(inner * WAD);
+        uint256 inner = FullMath.mulDiv(FullMath.mulDiv(4 * feesPerYear, WAD, liquidity), WAD, sqrtWad(price));
+        return sqrtWad(inner);
     }
 
     // ---------------------------------------------------------------------------------------- book (several)
@@ -200,12 +224,13 @@ library LPMath {
         }
     }
 
-    /// @notice Book Γ = −L_active / (2 P^{3/2}) (`lp_math.gamma_book`).
+    /// @notice Book Γ = −L_active / (2 P^{3/2}), magnitude rounded UP (`lp_math.gamma_book`).
     function gammaBook(RangeWad[] memory positions, uint256 price) internal pure returns (int256) {
         return gammaUnbounded(lActive(positions, price), price);
     }
 
-    /// @notice Book Δ = Σ Δ_i (ETH) (`lp_math.delta_book`; the segment sum is linear in the positions).
+    /// @notice Book Δ = Σ Δ_i (ETH), each rounded UP (`lp_math.delta_book`; the segment sum is linear in the
+    ///         positions).
     function deltaBook(RangeWad[] memory positions, uint256 price) internal pure returns (uint256 total) {
         for (uint256 i; i < positions.length; ++i) {
             RangeWad memory p = positions[i];
@@ -213,7 +238,7 @@ library LPMath {
         }
     }
 
-    /// @notice ETH per strike bucket for constant L over [kLo, kHi]: L·(1/√kLo − 1/√kHi)
+    /// @notice ETH per strike bucket for constant L over [kLo, kHi]: L·(1/√kLo − 1/√kHi), rounded UP (risk)
     ///         (`lp_math.strip_bucket_weight_single`).
     function stripBucketWeightSingle(uint256 liquidity, uint256 strikeLower, uint256 strikeUpper)
         internal
@@ -221,11 +246,12 @@ library LPMath {
         returns (uint256)
     {
         _checkRange(strikeLower, strikeUpper);
-        return _ethBetween(liquidity, Math.sqrt(strikeLower * WAD), Math.sqrt(strikeUpper * WAD));
+        return _ethBetween(liquidity, strikeLower, strikeUpper, true);
     }
 
     /// @notice ETH per strike bucket W_k = ∫ L(K) d(−1/√K) over [edges[k], edges[k+1]] (README §4;
-    ///         `lp_math.strip_bucket_weights`). Returns `edges.length − 1` buckets (none for fewer than 2 edges).
+    ///         `lp_math.strip_bucket_weights`), each term rounded UP (risk). Returns `edges.length − 1` buckets
+    ///         (none for fewer than 2 edges).
     ///         A bucket with non-increasing edges weighs 0, as in the reference.
     function stripBucketWeights(RangeWad[] memory positions, uint256[] memory edges)
         internal
@@ -238,12 +264,12 @@ library LPMath {
             _checkRange(positions[i].priceLower, positions[i].priceUpper);
         }
         for (uint256 k; k < weights.length; ++k) {
-            uint256 w;
+            uint256 w = 0;
             for (uint256 i; i < positions.length; ++i) {
                 RangeWad memory p = positions[i];
                 uint256 a = Math.max(p.priceLower, edges[k]);
                 uint256 b = Math.min(p.priceUpper, edges[k + 1]);
-                if (b > a) w += _ethBetween(p.liquidity, Math.sqrt(a * WAD), Math.sqrt(b * WAD));
+                if (b > a) w += _ethBetween(p.liquidity, a, b, true);
             }
             weights[k] = w;
         }
@@ -251,21 +277,30 @@ library LPMath {
 
     // ------------------------------------------------------------------------------- raw (on-chain) layer
 
-    /// @notice USDC per ETH × 1e18 from a pool `sqrtPriceX96` (`lp_math.sqrtpx96_to_price`, ETH/USDC 18/6).
+    /// @notice USDC per ETH × 1e18 from a pool `sqrtPriceX96`, rounded down (`lp_math.sqrtpx96_to_price`, 18/6).
     function priceWadFromSqrtPriceX96(uint160 sqrtPriceX96) internal pure returns (uint256) {
         // (s / 2^96)^2 · 1e12 · 1e18, split so nothing overflows 256 bits.
-        return Math.mulDiv(Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96), 1e30, Q96);
+        return FullMath.mulDiv(FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96), 1e30, Q96);
     }
 
-    /// @notice √P (USDC per ETH, human) × 1e18 from a pool `sqrtPriceX96`: s / 2^96 · 1e6 · 1e18.
+    /// @notice √P (USDC per ETH, human) × 1e18 from a pool `sqrtPriceX96`: s / 2^96 · 1e6 · 1e18, rounded down.
     function sqrtPriceWadFromSqrtPriceX96(uint160 sqrtPriceX96) internal pure returns (uint256) {
-        return Math.mulDiv(sqrtPriceX96, 1e24, Q96);
+        return FullMath.mulDiv(sqrtPriceX96, 1e24, Q96);
     }
 
     /// @notice Raw token amounts (ETH wei, USDC 1e6) of `liquidity` over [tickLower, tickUpper] at `sqrtPriceX96`,
-    ///         rounded down, via v4 `SqrtPriceMath`. Same branch rule as `amounts` (at Pa: all ETH; at Pb: all USDC).
+    ///         rounded down, via v4 `SqrtPriceMath` at `TickMath` prices — what the pool pays out on removal. Same
+    ///         branch rule as `amounts` (at Pa: all ETH; at Pb: all USDC).
     function amountsRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
+        pure
+        returns (uint256 amount0, uint256 amount1)
+    {
+        return _amountsRaw(sqrtPriceX96, tickLower, tickUpper, liquidity, false);
+    }
+
+    function _amountsRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity, bool up)
+        private
         pure
         returns (uint256 amount0, uint256 amount1)
     {
@@ -273,36 +308,36 @@ library LPMath {
         uint160 sa = TickMath.getSqrtPriceAtTick(tickLower);
         uint160 sb = TickMath.getSqrtPriceAtTick(tickUpper);
         if (sqrtPriceX96 <= sa) {
-            amount0 = SqrtPriceMath.getAmount0Delta(sa, sb, liquidity, false);
+            amount0 = SqrtPriceMath.getAmount0Delta(sa, sb, liquidity, up);
         } else if (sqrtPriceX96 >= sb) {
-            amount1 = SqrtPriceMath.getAmount1Delta(sa, sb, liquidity, false);
+            amount1 = SqrtPriceMath.getAmount1Delta(sa, sb, liquidity, up);
         } else {
-            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sb, liquidity, false);
-            amount1 = SqrtPriceMath.getAmount1Delta(sa, sqrtPriceX96, liquidity, false);
+            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sb, liquidity, up);
+            amount1 = SqrtPriceMath.getAmount1Delta(sa, sqrtPriceX96, liquidity, up);
         }
     }
 
-    /// @notice Position Δ in ETH × 1e18 (= amount0 in wei).
+    /// @notice Position Δ in ETH × 1e18 (= amount0 in wei), rounded UP (risk).
     function deltaRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         pure
         returns (uint256 amountEth)
     {
-        (amountEth,) = amountsRaw(sqrtPriceX96, tickLower, tickUpper, liquidity);
+        (amountEth,) = _amountsRaw(sqrtPriceX96, tickLower, tickUpper, liquidity, true);
     }
 
-    /// @notice Position value in USDC × 1e18 at the pool price: amount0·P + amount1 (rounded down).
+    /// @notice Position value in USDC × 1e18 at the pool price: amount0·P + amount1, rounded down.
     function valueRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         pure
         returns (uint256)
     {
         (uint256 amount0, uint256 amount1) = amountsRaw(sqrtPriceX96, tickLower, tickUpper, liquidity);
-        return Math.mulDiv(amount0, priceWadFromSqrtPriceX96(sqrtPriceX96), WAD) + amount1 * USDC_RAW_TO_WAD;
+        return FullMath.mulDiv(amount0, priceWadFromSqrtPriceX96(sqrtPriceX96), WAD) + amount1 * USDC_RAW_TO_WAD;
     }
 
-    /// @notice Γ (ETH per USDC/ETH, × 1e18) strictly inside the tick range, 0 outside. Uses √P straight from
-    ///         `sqrtPriceX96` (no re-rooting).
+    /// @notice Γ (ETH per USDC/ETH, × 1e18) strictly inside the tick range, 0 outside; magnitude rounded UP. Uses P
+    ///         and √P from `sqrtPriceX96` rounded down (no re-rooting), which only enlarges |Γ|.
     function gammaRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         pure
@@ -310,19 +345,21 @@ library LPMath {
     {
         if (!_inRangeRaw(sqrtPriceX96, tickLower, tickUpper)) return 0;
         uint256 lWad = uint256(liquidity) * LIQUIDITY_RAW_TO_WAD;
-        uint256 l = _lOverP32(lWad, priceWadFromSqrtPriceX96(sqrtPriceX96), sqrtPriceWadFromSqrtPriceX96(sqrtPriceX96));
-        return -(l / 2).toInt256();
+        return -_gammaMagnitude(
+                lWad, priceWadFromSqrtPriceX96(sqrtPriceX96), sqrtPriceWadFromSqrtPriceX96(sqrtPriceX96)
+            )
+            .toInt256();
     }
 
     /// @notice Cash gamma −L√P/2 (USDC, × 1e18) strictly inside the tick range, 0 outside:
-    ///         −L_raw · s · 1e12 / 2^97, exact up to one floor.
+    ///         −⌈L_raw · s · 1e12 / 2^97⌉ (magnitude rounded UP, otherwise exact).
     function cashGammaRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         pure
         returns (int256)
     {
         if (!_inRangeRaw(sqrtPriceX96, tickLower, tickUpper)) return 0;
-        return -Math.mulDiv(liquidity, uint256(sqrtPriceX96) * 1e12, 2 * Q96).toInt256();
+        return -FullMath.mulDivRoundingUp(liquidity, uint256(sqrtPriceX96) * 1e12, 2 * Q96).toInt256();
     }
 
     function _inRangeRaw(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper) private pure returns (bool) {

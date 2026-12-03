@@ -77,8 +77,10 @@ contract LPMathTest is Test {
         (edges[0], edges[1], edges[2]) = (3000e18, 2000e18, 5000e18); // first bucket non-increasing
         uint256[] memory w = LPMath.stripBucketWeights(ps, edges);
         assertEq(w[0], 0);
-        // Second bucket [2000, 5000] covers the whole range.
-        assertEq(w[1], LPMath.xMax(L, PA, PB));
+        // Second bucket [2000, 5000] covers the whole range: Δ-like, so rounded up, xMax is an amount, rounded down.
+        assertEq(w[1], LPMath.delta(L, 2000e18, PA, PB));
+        assertGe(w[1], LPMath.xMax(L, PA, PB));
+        assertLe(w[1], LPMath.xMax(L, PA, PB) + 2);
     }
 
     function test_liquidityFromValue_valueRoundTrip() public pure {
@@ -122,6 +124,20 @@ contract LPMathTest is Test {
         );
         assertLe(l, exactFloor);
         assertGe(l, exactFloor - exactFloor / 1e16);
+    }
+
+    // ------------------------------------------------------------------- rounding direction (checklist §2)
+
+    /// @dev Amounts round down, Δ rounds up: same quantity, so Δ − x ∈ {0, 1, 2} wei (two directed √ and divisions).
+    function test_rounding_deltaUpAmountsDown() public pure {
+        (uint256 x,) = LPMath.amounts(L, 3000e18, PA, PB);
+        uint256 d = LPMath.delta(L, 3000e18, PA, PB);
+        assertGe(d, x);
+        assertLe(d - x, 2);
+        (uint256 a0,) = LPMath.amountsRaw(TickMath.getSqrtPriceAtTick(-196_000), TL, TU, LRAW);
+        uint256 dr = LPMath.deltaRaw(TickMath.getSqrtPriceAtTick(-196_000), TL, TU, LRAW);
+        assertGe(dr, a0);
+        assertLe(dr - a0, 1);
     }
 
     // ---------------------------------------------------------------------------------------------- reverts
@@ -199,7 +215,7 @@ contract LPMathTest is Test {
         (uint256 a0, uint256 a1) = LPMath.amountsRaw(s, TL, TU, LRAW);
         assertEq(a0, SqrtPriceMath.getAmount0Delta(s, sb, LRAW, false));
         assertEq(a1, SqrtPriceMath.getAmount1Delta(sa, s, LRAW, false));
-        assertEq(LPMath.deltaRaw(s, TL, TU, LRAW), a0);
+        assertEq(LPMath.deltaRaw(s, TL, TU, LRAW), SqrtPriceMath.getAmount0Delta(s, sb, LRAW, true), "delta rounds up");
     }
 
     function test_amountsRaw_outOfRange_andBounds() public pure {
