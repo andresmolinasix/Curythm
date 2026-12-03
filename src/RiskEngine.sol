@@ -17,6 +17,7 @@ import {
     RiskUpdate,
     SwapRecord
 } from "./interfaces/CuratedTypes.sol";
+import {ICuratedHook} from "./interfaces/ICuratedHook.sol";
 import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
 import {LPMath} from "./libraries/LPMath.sol";
 
@@ -102,9 +103,6 @@ contract RiskEngine is IRiskEngine, AccessControl {
     /// @notice Hedge band per $10K bounds (ARCHITECTURE §12: 0.5–1.0 ETH).
     uint256 public constant MIN_BAND_ETH_PER_10K = 0.5e18;
     uint256 public constant MAX_BAND_ETH_PER_10K = 1e18;
-    /// @notice Oracle alert age bounds: the heartbeat's owner range, 5–10 min (ARCHITECTURE §6, §12).
-    uint256 public constant MIN_ORACLE_ALERT_AGE = 300;
-    uint256 public constant MAX_ORACLE_ALERT_AGE = 600;
     /// @dev $10K in USDC × 1e18.
     uint256 internal constant TEN_K_USDC_WAD = 10_000e18;
 
@@ -120,8 +118,8 @@ contract RiskEngine is IRiskEngine, AccessControl {
     /// @param admin Initial DEFAULT_ADMIN_ROLE holder: the deployer, who calls `bind` and then hands admin to the
     ///        TimelockController (Roles.sol) and renounces.
     /// @param bandEthPer10kWad_ Hedge band per $10K of LP capital (default DEFAULT_BAND_ETH_PER_10K = 0.5e18).
-    /// @param oracleAlertAge_ Seconds; must match the hook's `HookConfig.oracleAlertAge` (default
-    ///        DEFAULT_ORACLE_ALERT_AGE = 330).
+    /// @param oracleAlertAge_ Seconds, > 0; must match the hook's `HookConfig.oracleAlertAge` (default
+    ///        DEFAULT_ORACLE_ALERT_AGE = 330). `bind` checks it against the hook's `maxOracleAge`.
     constructor(address admin, uint256 bandEthPer10kWad_, uint256 oracleAlertAge_) {
         if (admin == address(0)) revert RiskEngine__ZeroAddress();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
@@ -132,7 +130,10 @@ contract RiskEngine is IRiskEngine, AccessControl {
     // ------------------------------------------------------------------ wiring
 
     /// @notice One-time binding of the hook, the strategy and the hedge reporter (DEFAULT_ADMIN_ROLE). Also writes the
-    ///         non-zero storage sentinels so the first swap stays within the gas budget.
+    ///         non-zero storage sentinels so the first swap stays within the gas budget. Reverts
+    ///         `RiskEngine__ParameterOutOfBounds` unless `oracleAlertAge < hook.config().maxOracleAge` (owner rule:
+    ///         heartbeat < oracleAlertAge < maxOracleAge; the lower bound and equality with the hook's own
+    ///         `oracleAlertAge` are asserted in D5 and the deploy script).
     function bind(address hook_, address strategyManager_, address hedgeReporter_)
         external
         onlyRole(DEFAULT_ADMIN_ROLE)
@@ -141,6 +142,7 @@ contract RiskEngine is IRiskEngine, AccessControl {
         if (hook_ == address(0) || strategyManager_ == address(0) || hedgeReporter_ == address(0)) {
             revert RiskEngine__ZeroAddress();
         }
+        _checkAlertAgeBelowHookMax(hook_, _config.oracleAlertAge);
         _config.hook = hook_;
         strategyManager = strategyManager_;
         hedgeReporter = hedgeReporter_;
@@ -323,9 +325,11 @@ contract RiskEngine is IRiskEngine, AccessControl {
         _setHedgeBand(bandEthPer10kWad_);
     }
 
-    /// @notice Timelock: set the oracle alert age (s), within [MIN_ORACLE_ALERT_AGE, MAX_ORACLE_ALERT_AGE]. Must be
-    ///         changed together with the hook's `HookConfig.oracleAlertAge`.
+    /// @notice Timelock: set the oracle alert age (s). > 0 and fits uint32; once bound, also < the hook's
+    ///         `maxOracleAge`. Must be changed together with the hook's `HookConfig.oracleAlertAge`.
     function setOracleAlertAge(uint256 oracleAlertAge_) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        address h = _config.hook;
+        if (h != address(0)) _checkAlertAgeBelowHookMax(h, oracleAlertAge_);
         _setOracleAlertAge(oracleAlertAge_);
     }
 
@@ -337,10 +341,15 @@ contract RiskEngine is IRiskEngine, AccessControl {
     }
 
     function _setOracleAlertAge(uint256 a) internal {
-        if (a < MIN_ORACLE_ALERT_AGE || a > MAX_ORACLE_ALERT_AGE) revert RiskEngine__ParameterOutOfBounds();
-        // forge-lint: disable-next-line(unsafe-typecast) — a ≤ MAX_ORACLE_ALERT_AGE (600), checked above.
+        if (a == 0 || a > type(uint32).max) revert RiskEngine__ParameterOutOfBounds();
+        // forge-lint: disable-next-line(unsafe-typecast) — a ≤ type(uint32).max, checked above.
         _config.oracleAlertAge = uint32(a);
         emit OracleAlertAgeSet(a);
+    }
+
+    /// @dev Owner rule: the alert must be able to fire before hard staleness (alert age < the hook's maxOracleAge).
+    function _checkAlertAgeBelowHookMax(address hook_, uint256 alertAge) internal view {
+        if (alertAge >= ICuratedHook(hook_).config().maxOracleAge) revert RiskEngine__ParameterOutOfBounds();
     }
 
     // ------------------------------------------------------------------ internals

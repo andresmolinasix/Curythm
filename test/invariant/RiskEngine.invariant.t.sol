@@ -13,10 +13,12 @@ import {
     FEE_REASON_ORACLE_STALE,
     FEE_REASON_SURCHARGED,
     FEE_REASON_TRIGGER_FAILED,
+    HookConfig,
     Position,
     RiskState,
     SwapRecord
 } from "../../src/interfaces/CuratedTypes.sol";
+import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {LPMath} from "../../src/libraries/LPMath.sol";
 
 /// @dev Acts as hook, strategy and reporter; keeps ghost totals computed from the records it sends.
@@ -130,6 +132,10 @@ contract RiskEngineInvariantTest is Test {
     function setUp() public {
         engine = new RiskEngine(address(this), 0.5e18, 330);
         handler = new RiskEngineHandler(engine);
+        // The bound hook must expose config().maxOracleAge > oracleAlertAge (bind checks it); stub it here.
+        HookConfig memory hc;
+        hc.maxOracleAge = 360;
+        vm.mockCall(address(handler), abi.encodeCall(ICuratedHook.config, ()), abi.encode(hc));
         engine.bind(address(handler), address(handler), address(handler));
         targetContract(address(handler));
     }
