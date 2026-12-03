@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Process and backlog (owner decisions 2026-12-03)
+- CLAUDE.md: never `git commit -a` / `git add -A` / `git add .`, always explicit paths; merge order C → B → A → F → D → E applies to Solidity lanes, G and H merge as soon as accepted (G before H).
+- BACKLOG D4: a gas test on the swap path that emits `HedgeIntentRaised`. G1/H1: streaming day reads and peak memory per day. H1: manifest with source paths, checksums and push settings. H4: 2026-11-21 (a Saturday) is never used alone for elasticity conclusions.
+
 ### Gas reallocation (owner decision 2026-12-03)
 - Trigger budget 4k → 5.5k (cap 11k), RiskEngine `recordSwap` 38k → 36.5k in-cap (cap 73k); oracle 6k unchanged. Sum 48k and caps 96k unchanged, so the integrator margin (≈ 119.9k) and spend target hold. Reason: `CompositeTrigger` with all rules on measures 5,083 in-cap; RiskEngine measures 28,047. `GasBudget.sol`, ARCHITECTURE §12, BACKLOG B1/B3/C2, review checklist.
 
