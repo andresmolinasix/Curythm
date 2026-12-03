@@ -188,7 +188,7 @@ contract SafeCallTest is Test {
         assertGt(naiveCost, safeCost + 10_000, "naive call pays to copy and hold the payload");
     }
 
-    function test_forwardsTheFullCap() public {
+    function test_gas_safeCall_forwardsTheFullCap() public {
         GasProbe probe = new GasProbe();
         (bool ok, bytes memory ret) = h.staticcallExact(address(probe), CAP, abi.encodeCall(GasProbe.probe, ()), 32);
         assertTrue(ok);

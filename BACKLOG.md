@@ -79,7 +79,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 ### Lane A — Oracle
 | ID | Task | Acceptance |
 |---|---|---|
-| A1 | `PriceOracle`: N-of-M EIP-712 signed updates (price, sqrtPriceX96, timestamp, lastMove{ts, direction, sizeBps}); monotonic timestamps; per-update max change bound; **sqrtPriceX96 checked against price (≤ 1 bp)**; `read()` returns exactly 192 bytes and never reverts; staleness helpers | Unit + fuzz: rejects stale/out-of-order/unsigned/over-bound/mismatched-sqrt updates; quorum logic correct |
+| A1 | `PriceOracle`: N-of-M EIP-712 signed updates (price, sqrtPriceX96, timestamp, lastMove{ts, direction, sizeBps}); monotonic timestamps; per-update max change bound; **sqrtPriceX96 checked against price (≤ 1 bp)**; `read()` returns exactly 192 bytes and never reverts; staleness helpers | Unit + fuzz: rejects stale/out-of-order/unsigned/over-bound/mismatched-sqrt updates; quorum logic correct; **gas: `read()` ≤ 6k in-cap cold (pack the state into ≤ 2 slots)**, asserted by a `CallOutGasBase` instance (`test_gas_beforeSwap_oracleRead`) |
 | A2 | Last-move computation spec: off-chain rule (1 s return > moveBps), on-chain validation of sign/size consistency with consecutive prices | Matches research definition on fixture data |
 | A3 | Gas profile of `update` and `read` on target hardfork | Report in `design/gas.md` |
  
@@ -89,7 +89,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 ### Lane B — Toxicity triggers
 | ID | Task | Acceptance |
 |---|---|---|
-| B1 | `TimeWindowTrigger` (W, moveBps, k): multiplier k when a qualifying move is within W s **and** the swap trades in its direction (up-move → ETH buys = `zeroForOne == false`) | Truth-table tests for all direction × age cases; fuzz on W, k |
+| B1 | `TimeWindowTrigger` (W, moveBps, k): multiplier k when a qualifying move is within W s **and** the swap trades in its direction (up-move → ETH buys = `zeroForOne == false`) | Truth-table tests for all direction × age cases; fuzz on W, k; **gas: `multiplier()` ≤ 4k in-cap cold**, asserted by a `CallOutGasBase` instance (`test_gas_beforeSwap_trigger`) |
 | B2 | `GapTrigger` (δ, k): signed pool-vs-oracle deviation minus base fee > δ → k | Matches `d − fee` definition from Step 4 on fixture swaps (differential vs Python) |
 | B3 | `CounterMoveDiscount` (off by default) and `CompositeTrigger` | Unit tests; disabled by default |
 | B4 | Fee clamp library: baseFee × m within [minFee, maxFee] ≤ v4 max LP fee | Fuzz: never exceeds bounds |
@@ -101,7 +101,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 | ID | Task | Acceptance |
 |---|---|---|
 | C1 | `LPMath` library: amounts, value, Δ, Γ, cash gamma for a range (port of `test/reference/lp_math.py`) using v4 `TickMath`/`SqrtPriceMath` | Every `reference` value in `test/fixtures/vectors.json` within 0.1% (the `readme` values are rounded; compare to `reference`); differential fuzz vs `test/reference/lp_math.py` via `ffi` |
-| C2 | `RiskEngine` (on-chain, cheap, separate contract): flagged/unflagged volume and fee accumulators, oracle-age stats, Δ_book from the pushed position; `recordSwap` returns exactly 192 bytes; storage writes fit the `riskGas` budget (kill flags live in the Guardian, F4). **σ_fee, σ_1h and r are computed off-chain by the monitor (G4)** | Unit tests; afterSwap gas within budget |
+| C2 | `RiskEngine` (on-chain, cheap, separate contract): flagged/unflagged volume and fee accumulators, oracle-age stats, Δ_book from the pushed position; `recordSwap` returns exactly 192 bytes; storage writes fit the `riskGas` budget (kill flags live in the Guardian, F4). **σ_fee, σ_1h and r are computed off-chain by the monitor (G4)** | Unit tests; afterSwap gas within budget; **gas: `recordSwap` ≤ 40k caller-side and ≤ 38k in-cap, cold, worst case (packed storage, no loops)**, asserted by a `CallOutGasBase` instance overriding `_risk()` (`test_gas_afterSwap_recordSwap`) |
 | C3 | Hedge-band logic: emit `HedgeIntent` when \|Δ_book − hedge\| > band | Unit tests incl. re-centre coupling |
  
 **Prompt (C1):**
@@ -112,9 +112,9 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 |---|---|---|
 | D1 | `CuratedHook` skeleton on OpenZeppelin `BaseHook`; v1 permissions; `beforeInitialize` checks (dynamic fee, tickSpacing 60, registered strategy) | Rejects non-conforming pools |
 | D2 | Liquidity gate: `beforeAdd/RemoveLiquidity` revert unless `sender == StrategyManager` | Tests: third party reverts; strategy succeeds via unlock callback |
-| D3 | `beforeSwap` pricing through **`SafeCall.staticcallExact`** to oracle (192 B) and trigger (32 B) (ARCHITECTURE §5) | Fail-open tests for every `FailureModes` mode incl. returnbomb, plus no-code targets, invalid decoded values and stale oracle: base fee, swap succeeds; swap with too little gas reverts `SafeCall__InsufficientGas`; gas tests `test_gas_beforeSwap_<case>` in `.gas-snapshot` |
-| D4 | `afterSwap` accounting (fail-open via `SafeCall.callExact`, 192 B): classify swap, update RiskEngine accumulators, emit `SwapClassified`, `HedgeIntent`, `OutOfRange`, `Alert` | Event tests; no revert paths reachable by users except insufficient gas; gas tests `test_gas_afterSwap_<case>`; gas budget documented |
-| D5 | Parameter setters behind roles/timelock with bounds (k ≤ 2.0, W ∈ allowed set, trigger swap, gas caps); final default gas caps (replace the provisional 30k/30k/150k) | Access-control tests; README integrator gas margin updated |
+| D3 | `beforeSwap` pricing through **`SafeCall.staticcallExact`** to oracle (192 B) and trigger (32 B) (ARCHITECTURE §5) | Fail-open tests for every `FailureModes` mode incl. returnbomb, plus no-code targets, invalid decoded values and stale oracle: base fee, swap succeeds; swap with too little gas reverts `SafeCall__InsufficientGas`; gas tests `test_gas_beforeSwap_<case>` in `.gas-snapshot`; concrete `CallOutGasBase` with the real A1/B1/C2 contracts: all four targets pass (spend ≤ 60k, margin ≤ 120k at caps 2× measured) |
+| D4 | `afterSwap` accounting (fail-open via `SafeCall.callExact`, 192 B): classify swap, update RiskEngine accumulators, emit `SwapClassified`, `HedgeIntent`, `OutOfRange`, `Alert` | Event tests; no revert paths reachable by users except insufficient gas; gas tests `test_gas_afterSwap_<case>`; `test_gas_afterSwap_callOutsTotal` passes with the real contracts; gas budget documented |
+| D5 | Parameter setters behind roles/timelock with bounds (k ≤ 2.0, W ∈ allowed set, trigger swap, gas caps); default gas caps = ≈ 2× the measured in-cap costs from the `CallOutGasBase` instances, Σ caps ≤ 96k | Access-control tests; setter rejects caps whose integrator margin (`GasBudget.integratorMargin`) exceeds 120k; README integrator margin updated with the final caps |
  
 **Prompt (D3):**
 > Implement CuratedHook._beforeSwap on OpenZeppelin BaseHook: read IPriceOracle through SafeCall.staticcallExact (192 bytes); if stale beyond maxOracleAge, or the decoded values are invalid, return the base fee; otherwise call trigger.multiplier(...) through SafeCall.staticcallExact (32 bytes), cap m at maxMultiplierWad, clamp baseFee × m to [minFee, maxFee], and return fee | OVERRIDE_FEE_FLAG; on any failure return the base fee. A dependency must never make a user swap revert. Tests: normal, surcharged (both directions), stale oracle, and every FailureModes mode on oracle and trigger.
@@ -170,7 +170,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 | I2 | Anvil E2E: deploy script (`script/Deploy.s.sol`), keepers live against Anvil, scripted scenario | I1, G | One command spins up and runs the scenario |
 | I3 | Historical replay: 1 day → 1 week → 1 month → full Base 0.30% test period; reconciliation (H4) per window | I2, H | Reconciles with Route v1 numbers committed as `test/fixtures/route_v1_targets.json`; report `design/replay_reconciliation.md` |
 | I4 | Invariants & adversarial: stateful fuzzing (handlers for swaps, deposits, withdraws, re-centre, oracle updates); attack tests (oracle stale/race, waiting out W, sandwich re-centre, NAV manipulation, keeper failure) | I1 | Invariants hold; each threat in `design/threat_model.md` has a test |
-| I5 | Security & gas: slither + `forge lint` clean or triaged (Aderyn is retired); gas snapshots; `beforeSwap`/`afterSwap` gas budget documented; integrator gas margin (README) confirmed from measurements | I4 | Report `design/security_gas.md` |
+| I5 | Security & gas: slither + `forge lint` clean or triaged (Aderyn is retired); gas snapshots; `beforeSwap`/`afterSwap` gas budget documented; swap-path targets re-measured on the target chain (spend ≤ 60k, margin ≤ 120k, `recordSwap` ≤ 40k); integrator gas margin (README) confirmed | I4 | Report `design/security_gas.md` |
 | I6 | Release candidate: parameter file from research gates (trigger default, k, cap), deployment runbook, pilot config; **pre-deployment hardfork check** of the target chain (if Osaka isn't confirmed, rebuild with `evm_version = "prague"` and re-run all tests) | I3, I5, research gates | Tagged `v1.0.0-rc1` |
  
 ---

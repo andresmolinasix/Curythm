@@ -8,6 +8,8 @@
 - README: minimum gas margin integrators must add to swaps (T22); ARCHITECTURE §12: provisional gas caps.
 - `CLAUDE.md` session rules; `changes/` (changelog fragments) and `design/changes/` (interface-change requests).
 - History rewritten to drop AI co-author trailers (trees unchanged; `v1-frozen` re-pointed).
+- Swap-path gas targets: call-outs spend ≤ 60k, integrator margin ≤ 120k, `recordSwap` ≤ 40k. `test/utils/GasBudget.sol` holds the budget (6k / 4k / 38k in-cap; caps 2×). `test/gas/CallOutGas.t.sol` has the abstract `CallOutGasBase` (`test_gas_beforeSwap_*`, `test_gas_afterSwap_*`), which lanes instantiate with the real contracts, plus live budget-consistency and SafeCall-overhead checks (3 cold call-outs: 10.6k).
+- Lane merges go through pull requests (CLAUDE.md, integrator section).
 
 ### T0.2 Interfaces + mocks (tagged `v1-frozen`)
 - `src/interfaces/`: ICuratedHook, IToxicityTrigger, IPriceOracle, IRiskEngine, IStrategyManager, ICuratedVault (ERC-4626 + FIFO queue), IHedgeReporter, IGuardian, plus ISwapAdapter, ILendingAdapter (off in v1), ICuratedEvents, Roles and CuratedTypes (structs, units, codes).

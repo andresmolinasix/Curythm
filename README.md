@@ -25,7 +25,7 @@ margin = ((oracleGas + triggerGas + riskGas) × 64/63 + 3 × 5,000) × (64/63)^d
 - `(64/63)^d` covers EIP-150 retention on the way down to the hook. With the v4 unlock pattern, d = 4 (router → `PoolManager.unlock` → `router.unlockCallback` → `PoolManager.swap` → hook). Add 1 for each extra frame your router adds, such as a multicall wrapper.
 - This is conservative: it assumes every callee burns its whole cap. Normal calls use far less.
 
-With the **provisional** caps (30,000 / 30,000 / 150,000; ARCHITECTURE §12; final values in D5 and I5) and d = 4, the margin is **≈ 243,000 gas**. Use 250,000.
+**Target: margin ≤ 120,000 gas** (ARCHITECTURE §12), with caps set to about 2× the measured cost of each call-out. With the budget caps (12,000 / 8,000 / 76,000) the margin is **≈ 119,800 gas**. Final caps are set in D5 and this figure is updated then. The gas the call-outs actually spend on a normal swap is targeted at ≤ 60,000.
 
 - `eth_estimateGas` already finds a limit that passes the check (the check reverts below it), so estimated swaps work. Keep your usual buffer, because state (cold vs warm slots) can change between estimation and inclusion.
 - Hard-coded gas limits (aggregator gas tables, solver quotes) must include the margin above.
@@ -111,7 +111,7 @@ research/            research inputs (local only, git-ignored)
 
 ```shell
 forge fmt                                   # format
-forge coverage --ir-minimum                 # coverage (via_ir code needs --ir-minimum)
+forge coverage --ir-minimum --no-match-test "^test_gas"   # coverage (unoptimized: gas tests excluded)
 FOUNDRY_PROFILE=ci forge test               # CI-depth fuzzing
 anvil --hardfork osaka                      # local chain matching evm_version
 python -m slither . --filter-paths "dependencies|test|script"

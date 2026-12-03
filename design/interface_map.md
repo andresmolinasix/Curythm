@@ -58,7 +58,7 @@ Mocks for each interface are in `test/mocks/`. `FailureModes` gives the oracle, 
 | Trigger through a gas-capped `staticcall`, `length != 32` → base fee | `IToxicityTrigger.multiplier → uint256`; `TRIGGER_RETURN_LENGTH`; `HookConfig.triggerGas`; `FEE_REASON_TRIGGER_FAILED` |
 | `fee = clamp(baseFee × m, minFee, maxFee)` | `HookConfig.{baseFee,minFee,maxFee,maxMultiplierWad}` (m is capped at `maxMultiplierWad` first) |
 | `return fee \| OVERRIDE_FEE_FLAG` | `ICuratedHook` NatSpec (v4 `LPFeeLibrary.OVERRIDE_FEE_FLAG`) |
-| Cover no-code, malformed return and out-of-gas | `SafeCall` exact length check (`test_noCodeTarget_isNotOk`), gas cap (`test_forwardsTheFullCap`); `SafeCall.t.sol::test_everyFailureMode_isNotOk_andCopiesNothing` |
+| Cover no-code, malformed return and out-of-gas | `SafeCall` exact length check (`test_staticcallExact_noCode`), gas cap (`test_gas_safeCall_forwardsTheFullCap`); one named test per failure mode in `SafeCall.t.sol` (listed in `.github/coverage-assembly-allowlist.txt`) |
 | Gas caps leave enough for the hook to return (63/64) | `SafeCall.requiredGas(cap) = cap·64/63 + 5000`; below it the call reverts `SafeCall__InsufficientGas` (a swapper can't starve the callee to skip the surcharge, T22); `HookConfig` gas fields bounded by the setter (D5) |
 | Same pattern for every external call in afterSwap | `SafeCall.callExact(risk, riskGas, recordSwap(...), 192)`; `RISK_RECORD_RETURN_LENGTH`, `RiskUpdate` full-width; `ALERT_RISK_FAILED` |
 | No unbounded return-data copy | `SafeCall`: no output buffer, `returndatasize()` checked, exactly the expected bytes copied (`test_returnBomb_boundedGas_vsNaive`) |

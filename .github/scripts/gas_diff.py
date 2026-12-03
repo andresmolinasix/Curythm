@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 LINE = re.compile(r"^(?P<name>\S+\([^)]*\)) \((?:gas: (?P<gas>\d+)|.*?μ: (?P<mu>\d+).*?)\)$")
-HOOK = re.compile(r"(beforeInitialize|afterInitialize|beforeAddLiquidity|beforeRemoveLiquidity|beforeSwap|afterSwap)", re.I)
+HOOK = re.compile(r"(beforeInitialize|afterInitialize|beforeAddLiquidity|beforeRemoveLiquidity|beforeSwap|afterSwap|callOuts)", re.I)
 
 
 def load(path: str) -> dict[str, int]:

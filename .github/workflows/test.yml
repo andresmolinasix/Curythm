@@ -60,8 +60,9 @@ jobs:
       - run: forge soldeer install
 
       # --ir-minimum: coverage disables the optimizer, which via_ir code needs to avoid stack-too-deep.
+      # Unoptimized code costs more gas, so gas-asserting tests (test_gas*) run in the other jobs, not here.
       - name: Coverage
-        run: forge coverage --ir-minimum --report summary --report lcov --no-match-coverage "^(test|script|dependencies)/"
+        run: forge coverage --ir-minimum --report summary --report lcov --no-match-coverage "^(test|script|dependencies)/" --no-match-test "^test_gas"
 
       # forge coverage records no hits for Yul. Assembly lines are excluded ONLY for files in
       # .github/coverage-assembly-allowlist.txt whose named behaviour tests exist; other assembly fails the gate.
