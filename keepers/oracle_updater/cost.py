@@ -23,11 +23,14 @@ from .submitter import OracleSubmitter
 from .typed_data import SignerSet
 
 POLICIES = {
-    "signal+hb300": dict(heartbeat_s=300),
-    "signal+hb600": dict(heartbeat_s=600),
-    "signal+fresh12+hb300": dict(heartbeat_s=300, keep_fresh_s=12),
-    "every_second": dict(heartbeat_s=1),  # ARCHITECTURE §6 as written, for comparison
+    "signal+dev10+hb300": dict(heartbeat_s=300),  # owner decision 2026-12-03: the default
+    "signal+dev10+hb600": dict(heartbeat_s=600),
+    "signal+hb300": dict(heartbeat_s=300, deviation_bps=None),
+    "signal+hb600": dict(heartbeat_s=600, deviation_bps=None),
+    "signal+dev10+fresh12+hb300": dict(heartbeat_s=300, keep_fresh_s=12),
+    "every_second": dict(heartbeat_s=1, deviation_bps=None),  # ARCHITECTURE §6 as first written, for comparison
 }
+HORIZONS_S = (1, 10, 60, 300, 900, 3600)
 GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000F"
 KEYS = ["0x" + f"{i:064x}" for i in (1001, 2002, 3003)]
 
@@ -55,6 +58,28 @@ def push_counts(raw_dir: str, day: str) -> dict:
             "max_abs_change_bps_between_pushes": round(p.max_abs_change_bps, 2),
             "moves": st.moves,
         }
+    return out
+
+
+def max_move_over_horizon(raw_dir: str, day: str) -> dict:
+    """Largest |pref(t) / pref(t − h) − 1| in bps over the day, per horizon h: how far the price can legitimately
+    move while the oracle is not updated (input for maxChangeBps crash recovery, design note §3)."""
+    from .reference import ReferenceState
+
+    bars, start = _bars(raw_dir, day)
+    st, ts, px = ReferenceState(), [], []
+    for b in bars:
+        o = st.update(b.ts, b.eth_close, b.usdc_close)
+        ts.append(o.ts)
+        px.append(o.pref)
+    import numpy as np
+
+    ts, px = np.array(ts), np.array(px)
+    out = {}
+    for h in HORIZONS_S:
+        i = np.searchsorted(ts, ts - h)  # first bar at or after t − h (grid is complete)
+        ok = (ts >= start) & (ts[i] == ts - h)
+        out[f"{h}s"] = round(float(np.max(np.abs(px[ok] / px[i[ok]] - 1)) * 1e4), 1)
     return out
 
 
@@ -127,6 +152,7 @@ def main(argv=None):
     rep = {"days": {}, "gas": {}}
     for d in a.days:
         rep["days"][d] = push_counts(a.raw_dir, d)
+        rep.setdefault("max_move_bps", {})[d] = max_move_over_horizon(a.raw_dir, d)
     for q in a.quorums:
         rep["gas"][q] = gas_per_push(a.raw_dir, a.days[0], q)
     q_ref = 2 if 2 in a.quorums else a.quorums[0]

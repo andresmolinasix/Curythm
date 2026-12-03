@@ -45,6 +45,7 @@ def main(argv=None) -> int:
     r.add_argument("--start-ts", type=int, help="first ts that may push (earlier bars only warm up)")
     r.add_argument("--heartbeat", type=int, default=300, help="seconds between heartbeat pushes (300–600)")
     r.add_argument("--keep-fresh", type=int, default=0, help="push every second while lastMove is younger than this")
+    r.add_argument("--deviation-bps", type=float, default=10.0, help="price-only push above this |Δ| (0 = off)")
     r.add_argument("--max-change-bps", type=float, help="count pushes whose |Δprice| exceeds this bound")
     r.add_argument("--quorum", type=int, help="signatures per update (default: all keys)")
     r.add_argument("--chain-id", type=int, default=31337, help="EIP-712 domain for offline signing")
@@ -87,7 +88,7 @@ def main(argv=None) -> int:
         )
         verifying, chain_id = submitter.oracle.address, submitter.chain_id
 
-    policy = PushPolicy(args.heartbeat, args.keep_fresh, args.max_change_bps)
+    policy = PushPolicy(args.heartbeat, args.keep_fresh, args.deviation_bps or None, args.max_change_bps)
     out = open(args.jsonl, "w", encoding="utf-8", newline="\n") if args.jsonl else None
     try:
         st = run(

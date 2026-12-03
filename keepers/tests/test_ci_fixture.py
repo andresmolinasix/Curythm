@@ -66,8 +66,18 @@ def test_push_rule_on_ci_hour(heartbeat):
     assert p.counts["heartbeat"] <= 3600 // heartbeat
 
 
+def test_deviation_bounds_gap_between_pushes():
+    """With the deviation push, consecutive pushed prices differ by at most the band plus one second's move."""
+    p = PushPolicy(heartbeat_s=300, deviation_bps=10)
+    seen = []
+    run(FixtureSource(BARS), p, start_ts=START, on_observation=seen.append)
+    one_second = max(abs(b.pref / a.pref - 1) * 1e4 for a, b in zip(seen, seen[1:]))
+    assert p.counts["deviation"] > 0
+    assert p.max_abs_change_bps <= 10 + one_second + 1e-6
+
+
 def test_keep_fresh_variant_pushes_every_second_inside_w():
-    p = PushPolicy(heartbeat_s=300, keep_fresh_s=12)
+    p = PushPolicy(heartbeat_s=300, keep_fresh_s=12, deviation_bps=None)
     seen = []
     run(FixtureSource(BARS), p, start_ts=START, on_observation=seen.append)
     in_window = sum(1 for o in seen if o.last_move.timestamp and o.ts - o.last_move.timestamp < 12)
