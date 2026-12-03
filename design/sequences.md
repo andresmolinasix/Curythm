@@ -37,7 +37,7 @@ sequenceDiagram
     D->>H: CREATE2 at mined address (exactly V1_FLAGS)
     D->>S: deploy Strategy(hook, oracle, risk, reporter, adapter)
     D->>V: deploy Vault(USDC, strategy) + seed dead shares
-    D->>D: Risk.bind(H, S, Reporter) (one-time, DEFAULT_ADMIN_ROLE; writes storage sentinels)
+    D->>D: Risk.bind(H, S, Reporter) (one-time, DEFAULT_ADMIN_ROLE; writes storage sentinels); assert bound addresses read back
     D->>H: registerStrategyManager(S)
     D->>PM: initialize(PoolKey{ETH, USDC, DYNAMIC_FEE_FLAG, 60, H}, sqrtPrice from oracle)
     PM->>H: beforeInitialize → checks fee flag, spacing 60, strategy registered
@@ -45,7 +45,7 @@ sequenceDiagram
     D->>D: grant roles (GUARDIAN, KEEPER, MONITOR, ORACLE_SIGNER, HEDGE_REPORTER); renounce deployer admin
 ```
 
-Checks: initialization reverts for a static fee, tickSpacing ≠ 60, no registered strategy, or a second pool. The hook address has exactly `V1_FLAGS`. After setup only the timelock holds `DEFAULT_ADMIN_ROLE`.
+Checks: `script/Deploy.s.sol` does bind → assert → role grants → renounce in one script, and aborts before the renounce if bind failed. After the renounce, bind reverts. Initialization reverts for a static fee, tickSpacing ≠ 60, no registered strategy, or a second pool. The hook address has exactly `V1_FLAGS`. After setup only the timelock holds `DEFAULT_ADMIN_ROLE`.
 
 ## S2 Oracle update
 
