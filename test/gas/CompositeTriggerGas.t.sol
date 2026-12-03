@@ -13,7 +13,7 @@ import {CallOutGasBase} from "./CallOutGas.t.sol";
 abstract contract B3GasStates is CallOutGasBase {
     uint256 internal constant NOW = 1_800_000_000;
     uint160 internal constant SQRT = 4_124_225_011_839_960_000_000_000;
-    uint256 internal constant TRIGGER_CAP = 8_000; // review_checklist §3 cap
+    uint256 internal constant TRIGGER_CAP = 11_000; // review_checklist §3 cap (owner decision: budget 5.5k, cap 11k)
 
     enum S {
         WithMoveAndGap, // ETH buy after an up-move, pool 1 % below the reference: TW and Gap fire
@@ -114,7 +114,9 @@ contract CompositeTriggerGasTest is B3GasStates {
             "all on, invalid price"
         ];
         uint256 worst = _report(address(trigger), names, 6);
-        assertLe(worst, GasBudget.TRIGGER_BUDGET, "composite worst case over the 4k trigger budget");
+        assertLe(
+            worst, GasBudget.TRIGGER_BUDGET, "composite worst case over the trigger budget (GasBudget.TRIGGER_BUDGET)"
+        );
         assertLe(worst, TRIGGER_CAP);
     }
 }
