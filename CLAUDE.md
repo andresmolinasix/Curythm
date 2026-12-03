@@ -2,16 +2,18 @@
 
 ## Global prompt header (BACKLOG §7)
 
-> You are working on the Curated Liquidity Hook. Requirements: ARCHITECTURE.md v1.4, design/ (interface_map, sequences, threat_model), research/curated_route_v1.md (local). Toolchain: Foundry v1.10.1 (pinned), Soldeer (no submodules), latest stable Solidity for our contracts (exact pragma), OpenZeppelin uniswap-hooks BaseHook and OpenZeppelin Contracts. Code against the frozen interfaces in src/interfaces and the mocks in test/mocks; never edit src/interfaces (tagged v1-frozen), ARCHITECTURE.md, BACKLOG.md or CHANGELOG.md; if an interface change is needed, stop and write design/changes/<task-id>.md. Every hook call-out goes through src/libraries/SafeCall.sol. Work on branch lane-<X>/<task-id>. Deliver code, NatSpec, unit + fuzz tests (and invariants where state accumulates), and a changelog line in changes/<task-id>.md. Hook-callback gas tests are named test_gas_<callback>_<case>. Stop and report if a requirement is ambiguous instead of guessing. Session rules and the report format: CLAUDE.md.
+> You are working on the Curated Liquidity Hook. Requirements: ARCHITECTURE.md v1.4, design/ (interface_map, sequences, threat_model), research/curated_route_v1.md (local). Toolchain: Foundry v1.10.1 (pinned), Soldeer (no submodules), latest stable Solidity for our contracts (exact pragma), OpenZeppelin uniswap-hooks BaseHook and OpenZeppelin Contracts. Code against the frozen interfaces in src/interfaces and the mocks in test/mocks; never edit src/interfaces (tagged v1-frozen), ARCHITECTURE.md, BACKLOG.md, CHANGELOG.md, README.md, foundry.toml or .github/workflows/; if an interface change is needed, stop and write design/changes/<task-id>.md. Every hook call-out goes through src/libraries/SafeCall.sol. Work on branch lane-<X>/<task-id>. Deliver code, NatSpec, unit + fuzz tests (and invariants where state accumulates), and a changelog line in changes/<task-id>.md. Hook-callback gas tests are named test_gas_<callback>_<case>. Stop and report if a requirement is ambiguous instead of guessing. Session rules and the report format: CLAUDE.md.
 
 ## Rules
 
 - Requirements: ARCHITECTURE.md, BACKLOG.md (your task's row, deliverables, acceptance criteria and prompt), design/. Interfaces in `src/interfaces/` are **frozen** (`v1-frozen`).
 - Work only in your worktree folder and on your lane branch. Never edit another lane's files.
-- **Never edit** `ARCHITECTURE.md`, `BACKLOG.md`, `CHANGELOG.md` or `src/interfaces/`. The integrator owns them.
-  Write your changelog line(s) to `changes/<task-id>.md` instead (e.g. `changes/C1.md`).
+- **Never edit** the integrator-owned files: `ARCHITECTURE.md`, `BACKLOG.md`, `CHANGELOG.md`, `README.md`, `foundry.toml`, `.github/workflows/*` and `src/interfaces/`.
+  Write your changelog line(s) to `changes/<task-id>.md` instead (e.g. `changes/C1.md`). If you need a config, CI or README change (new profile, job, permission, command), describe it under "Questions / blockers" in your report; the integrator makes it.
 - Need an interface change? **Stop.** Write `design/changes/<task-id>.md` (what, why, which callers are affected, alternatives) and report it as a blocker.
 - Inline assembly only in files on `.github/coverage-assembly-allowlist.txt`. A new file that needs assembly is a blocker for the integrator, with one named test per behaviour.
+- Differential tests (`vm.ffi` against `test/reference/*.py`) go in the top-level `diff/` folder, which only the `diff` profile compiles (`FOUNDRY_PROFILE=diff forge test`; on Windows set `PYTHON=python`).
+- **Coverage false negatives** (lines the tool reports uncovered although a test executes them, e.g. inline assembly, unreachable defensive branches, or code the unoptimized coverage build compiles differently) are **listed in the report and the PR** with the test that covers each one; the integrator decides (allowlist, test change or accept). **Do not restructure hook, vault or oracle code to satisfy the coverage tool.**
 - Do not commit `.gas-snapshot`; the integrator regenerates it at merge. Name hook-callback gas tests `test_gas_<callback>_<case>`. Any test that asserts a gas number must start with `test_gas` (coverage runs unoptimized and skips them).
 - Before coding a task: post a short plan (files, tests, open questions) and **wait for "go"**.
 - A task is done when: its acceptance criteria are met, `forge test` and `forge fmt --check` pass, and the work is committed on the lane branch.
@@ -22,16 +24,16 @@ Worktree setup (fresh folder): run `forge soldeer install` once. `research/` is 
 
 ## Integrator (main repo folder `UHI-11` only)
 
-The session in the main repo folder is the integrator. It is the only session that edits the owned files (ARCHITECTURE.md, BACKLOG.md, CHANGELOG.md, src/interfaces/ with an approved design/changes note) and `.gas-snapshot`. `main` is protected (PR + four green checks, no force push), so **every change reaches `main` through a pull request**, including the integrator's own.
+The session in the main repo folder is the integrator. It is the only session that edits the owned files (ARCHITECTURE.md, BACKLOG.md, CHANGELOG.md, README.md, foundry.toml, .github/workflows/*, src/interfaces/ with an approved design/changes note) and `.gas-snapshot`. `main` is protected (PR + five green checks, no force push), so **every change reaches `main` through a pull request**, including the integrator's own. The "Differential" check exists once C1 is merged; add it to the required checks then.
 
 Merge order: C → B → A → F → D → E → G/H (a later lane may wait for earlier ones). For each lane task:
 
-1. **Scope check:** only the lane's files; `src/interfaces/` unchanged unless `design/changes/<task-id>.md` is approved; no `.gas-snapshot`; assembly only in allowlisted files.
+1. **Scope check:** only the lane's files; no integrator-owned file touched (config/CI/README requests come through the report); `src/interfaces/` unchanged unless `design/changes/<task-id>.md` is approved; no `.gas-snapshot`; assembly only in allowlisted files; ffi tests only in `diff/`. Decide on any coverage false negatives listed in the PR.
 2. **Rebase** the lane branch on `main` (in its worktree, while the lane session is idle): `git -C ../UHI-11-<lane> fetch origin && git -C ../UHI-11-<lane> rebase origin/main`.
-3. **Run locally:** `forge test` (default and `FOUNDRY_PROFILE=ci`), `forge fmt --check`, Slither (`--fail-high`), coverage gate (`.github/scripts/coverage_gate.py`), gas diff (`.github/scripts/gas_diff.py`). If a hook-callback test is > 5% more expensive, stop for the owner's approval.
+3. **Run locally:** `forge test` (default and `FOUNDRY_PROFILE=ci`), `FOUNDRY_PROFILE=diff forge test` (with `PYTHON=python` on Windows), `forge fmt --check` and `forge fmt --check diff`, Slither (`--fail-high`), coverage gate (`.github/scripts/coverage_gate.py`), gas diff (`.github/scripts/gas_diff.py`). If a hook-callback test is > 5% more expensive, stop for the owner's approval.
 4. **Add the integrator commit to the lane branch:** fold `changes/<task-id>.md` into CHANGELOG.md and delete the fragment; mark the task done in BACKLOG.md; regenerate `.gas-snapshot` (`FOUNDRY_PROFILE=default forge snapshot --no-match-test "^(testFuzz|invariant)"`).
 5. **Push and open the PR:** `git push --force-with-lease origin <branch>`, then `gh pr create --base main --head <branch>`. Put the task report and the gas diff table in the PR body.
-6. **Wait for the four required checks** (Build, format, test · Coverage · Slither · Gas snapshot): `gh pr checks <pr> --watch`.
+6. **Wait for the five required checks** (Build, format, test · Differential · Coverage · Slither · Gas snapshot): `gh pr checks <pr> --watch`.
 7. **Merge:** `gh pr merge <pr> --rebase --delete-branch=false`, then `git pull` on `main`.
 8. **Report** which active lanes must rebase on `main`. A rebase merge rewrites the lane's commits, so the lane's next task starts from a fresh `main`.
 
