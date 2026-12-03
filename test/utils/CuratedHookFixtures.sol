@@ -2,7 +2,9 @@
 pragma solidity 0.8.39;
 
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -12,21 +14,26 @@ import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
 
+import {MockLiquidityStrategy} from "../mocks/MockLiquidityStrategy.sol";
 import {MockRiskEngine} from "../mocks/MockRiskEngine.sol";
 import {MockStrategyManager} from "../mocks/MockStrategyManager.sol";
 import {MockToxicityTrigger} from "../mocks/MockToxicityTrigger.sol";
 import {Fixtures} from "./Fixtures.sol";
 
 /// @title CuratedHookFixtures — Fixtures with the real CuratedHook behind the pool (lane D)
-/// @notice Deploys the T0.3 stack, mock trigger / RiskEngine / StrategyManager, and CuratedHook at a mined v1-flag
-///         address (admin = this test), registers the strategy, initializes the ETH/USDC pool and seeds liquidity.
-/// @dev Liquidity is seeded by `lp` through the router while the liquidity gate is a stub (D1). D2 switches the seed to
-///      the strategy's unlock path.
+/// @notice Deploys the T0.3 stack, mock trigger / RiskEngine, a MockLiquidityStrategy (the registered StrategyManager)
+///         and CuratedHook at a mined v1-flag address (admin = this test), registers the strategy, initializes the
+///         ETH/USDC pool and seeds liquidity through the strategy's own unlock callback (the only path the D2 liquidity
+///         gate allows; the Fixtures router helper `addLiquidity` is rejected for this pool).
+/// @dev `strategyViews` (MockStrategyManager) stays available for IStrategyManager views; it is not registered.
 abstract contract CuratedHookFixtures is Fixtures {
     CuratedHook internal curatedHook;
     MockToxicityTrigger internal mockTrigger;
     MockRiskEngine internal mockRisk;
-    MockStrategyManager internal strategy;
+    /// @notice The registered StrategyManager: adds/removes liquidity through its own unlock callback.
+    MockLiquidityStrategy internal strategy;
+    /// @notice IStrategyManager view mock (not registered on the hook).
+    MockStrategyManager internal strategyViews;
 
     /// @notice Default HookConfig (ARCHITECTURE §12): base 3000 pips, fees clamped to [2400, 6000] (0.8x–2x),
     ///         k = 2.0, oracle alert 330 s < hard max 360 s, gas caps 12k / 11k / 73k (budget caps; D5 sets the final
@@ -52,7 +59,21 @@ abstract contract CuratedHookFixtures is Fixtures {
         curatedHook.registerStrategyManager(address(strategy));
         initEthUsdcPool(hook, TickMath.getSqrtPriceAtTick(START_TICK));
         setOraclePrice(sqrtPriceX96ToPrice(TickMath.getSqrtPriceAtTick(START_TICK)));
-        addLiquidity(lp, SEED_TICK_LOWER, SEED_TICK_UPPER, int256(uint256(SEED_LIQUIDITY)), bytes32(0));
+        strategyModifyLiquidity(SEED_TICK_LOWER, SEED_TICK_UPPER, int256(uint256(SEED_LIQUIDITY)), bytes32(0));
+    }
+
+    /// @notice The registered strategy adds (delta > 0) or removes (< 0) liquidity on `key` via its unlock callback.
+    function strategyModifyLiquidity(int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt)
+        internal
+        virtual
+        returns (BalanceDelta)
+    {
+        return strategy.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({
+                tickLower: tickLower, tickUpper: tickUpper, liquidityDelta: liquidityDelta, salt: salt
+            })
+        );
     }
 
     /// @notice Everything up to (not including) strategy registration and pool initialization.
@@ -63,7 +84,10 @@ abstract contract CuratedHookFixtures is Fixtures {
         createActors();
         mockTrigger = new MockToxicityTrigger();
         mockRisk = new MockRiskEngine();
-        strategy = new MockStrategyManager(IERC20(address(usdc)));
+        strategy = new MockLiquidityStrategy(manager);
+        vm.deal(address(strategy), ACTOR_ETH);
+        usdc.mint(address(strategy), ACTOR_USDC);
+        strategyViews = new MockStrategyManager(IERC20(address(usdc)));
         vm.label(address(mockTrigger), "Trigger");
         vm.label(address(mockRisk), "RiskEngine");
         vm.label(address(strategy), "StrategyManager");

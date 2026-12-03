@@ -32,7 +32,7 @@ import {FeeClamp} from "./libraries/FeeClamp.sol";
 ///      - D1 (this file's skeleton): permissions, constructor, views, `registerStrategyManager`, pool checks in
 ///        `beforeInitialize` (admin-only init, full PoolKey match, registered strategy, one pool) and binding in
 ///        `afterInitialize`; setters with access control and events (the guardian rules from ICuratedHook).
-///      - D2: liquidity gate in `_beforeAddLiquidity` / `_beforeRemoveLiquidity`.
+///      - D2: liquidity gate in `_beforeAddLiquidity` / `_beforeRemoveLiquidity` (only the StrategyManager).
 ///      - D3: `_price` — oracle and trigger through `SafeCall.staticcallExact`, fee via `FeeClamp` (fail-open).
 ///      - D4: `_afterSwap` — `SafeCall.callExact` to `IRiskEngine.recordSwap`, events.
 ///      - D5: parameter bounds (gas caps, integrator margin) in the setters.
@@ -256,23 +256,29 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         return this.afterInitialize.selector;
     }
 
-    /// @dev D2: revert `CuratedHook__NotStrategyManager(sender)` unless sender == strategyManager.
-    function _beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+    /// @dev Liquidity gate (D2): only the registered StrategyManager may add liquidity, which rules out third-party
+    ///      and JIT liquidity (ARCHITECTURE §3, §11). `sender` is msg.sender of `PoolManager.modifyLiquidity`, so the
+    ///      strategy must call the PoolManager itself inside its own unlock callback; routers are rejected too.
+    ///      Donations are not gated (v1 has no beforeDonate permission): a donation only pays the in-range liquidity,
+    ///      which is the strategy's, so it can only add value (E5 keeps it from skewing NAV per share).
+    function _beforeAddLiquidity(address sender, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
         internal
-        pure
+        view
         override
         returns (bytes4)
     {
+        _checkStrategy(sender);
         return this.beforeAddLiquidity.selector;
     }
 
-    /// @dev D2: same gate as `_beforeAddLiquidity`.
-    function _beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+    /// @dev Same gate as `_beforeAddLiquidity`.
+    function _beforeRemoveLiquidity(address sender, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
         internal
-        pure
+        view
         override
         returns (bytes4)
     {
+        _checkStrategy(sender);
         return this.beforeRemoveLiquidity.selector;
     }
 
@@ -303,6 +309,11 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     /// @dev Fee for a swap. D1 stub: the base fee at 1x. D3: oracle → staleness → trigger → FeeClamp, fail-open.
     function _price(bool, int256) internal view returns (uint24 feePips, uint256 multiplierWad, uint8 reason) {
         return (_config.baseFee, WAD, FEE_REASON_BASE);
+    }
+
+    /// @dev Reverts `CuratedHook__NotStrategyManager(sender)` unless `sender` is the registered StrategyManager.
+    function _checkStrategy(address sender) internal view {
+        if (sender != _strategyManager) revert CuratedHook__NotStrategyManager(sender);
     }
 
     /// @dev Config checks shared by the constructor and `setConfig` (D5 adds the gas-cap bounds).
