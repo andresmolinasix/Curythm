@@ -308,15 +308,28 @@ library LPMath {
         returns (uint256 amount0, uint256 amount1)
     {
         if (tickLower >= tickUpper) revert LPMath__InvalidTicks(tickLower, tickUpper);
-        uint160 sa = TickMath.getSqrtPriceAtTick(tickLower);
-        uint160 sb = TickMath.getSqrtPriceAtTick(tickUpper);
-        if (sqrtPriceX96 <= sa) {
-            amount0 = SqrtPriceMath.getAmount0Delta(sa, sb, liquidity, up);
-        } else if (sqrtPriceX96 >= sb) {
-            amount1 = SqrtPriceMath.getAmount1Delta(sa, sb, liquidity, up);
+        return amountsRawAt(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(tickLower), TickMath.getSqrtPriceAtTick(tickUpper), liquidity, up
+        );
+    }
+
+    /// @notice Raw token amounts with the range given as sqrt prices (callers that already hold them, e.g. the
+    ///         RiskEngine, skip two `TickMath` calls). `roundUp` false: what the pool pays out (amounts, NAV);
+    ///         true: Δ for risk. Requires 0 < sqrtPriceLowerX96 < sqrtPriceUpperX96 (from `TickMath`).
+    function amountsRawAt(
+        uint160 sqrtPriceX96,
+        uint160 sqrtPriceLowerX96,
+        uint160 sqrtPriceUpperX96,
+        uint128 liquidity,
+        bool roundUp
+    ) internal pure returns (uint256 amount0, uint256 amount1) {
+        if (sqrtPriceX96 <= sqrtPriceLowerX96) {
+            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceLowerX96, sqrtPriceUpperX96, liquidity, roundUp);
+        } else if (sqrtPriceX96 >= sqrtPriceUpperX96) {
+            amount1 = SqrtPriceMath.getAmount1Delta(sqrtPriceLowerX96, sqrtPriceUpperX96, liquidity, roundUp);
         } else {
-            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sb, liquidity, up);
-            amount1 = SqrtPriceMath.getAmount1Delta(sa, sqrtPriceX96, liquidity, up);
+            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtPriceUpperX96, liquidity, roundUp);
+            amount1 = SqrtPriceMath.getAmount1Delta(sqrtPriceLowerX96, sqrtPriceX96, liquidity, roundUp);
         }
     }
 
