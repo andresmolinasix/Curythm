@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Oracle and build (owner decisions 2026-12-03)
+- A1: time-scaled recovery for `maxChangeBps` (+ 5 bps/s, timelock [1, 100]; a 30% crash admitted in 570 s); majority quorum; `maxUpdateAge` 60 s. ARCHITECTURE §6, BACKLOG A1, threat model T2.
+- `[profile.coverage]` uses its own `out-coverage/` and `cache-coverage/`, so its 200-run PoolManager no longer sits next to the default one in `out/` (ambiguous `deployCode`).
+
 ### Process (owner decisions 2026-12-03)
 - CLAUDE.md: a required check failing in code the PR didn't touch is reproduced on `main`; if pre-existing, the owning lane fixes it first (regression test + fix) and the PR waits; never patch another lane's code in a PR.
 - CLAUDE.md: CI's Coverage job is the gate; lanes run coverage locally only on their own files (or skip it when memory is low and say so); at most five Claude sessions at once.

@@ -31,5 +31,9 @@ __pycache__/
 # Research inputs: local only, never committed (copied from the research workspace)
 /research/
 
+# Coverage profile build folders (foundry.toml [profile.coverage])
+out-coverage/
+cache-coverage/
+
 # Integrator coordination notes (STATUS.md, escalations): local to the main worktree
 /coord/

@@ -71,6 +71,11 @@ depth = 200
 [profile.coverage]
 additional_compiler_profiles = []
 compilation_restrictions = []
+# Own build folders: without the restrictions this profile compiles a second (200-run) 0.8.26 PoolManager. Sharing
+# out/ with the default profile left two PoolManager artifacts, so deployCode("PoolManager.sol:PoolManager") was
+# ambiguous (found by lane 0 in T0.3).
+out = "out-coverage"
+cache_path = "cache-coverage"
 
 # Historical replay (Lane H): reads fixtures, may call the Python pipeline through ffi.
 [profile.replay]
