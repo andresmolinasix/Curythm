@@ -104,8 +104,8 @@
  
 | Callback | Logic |
 |---|---|
-| `beforeInitialize` | Require dynamic-fee flag, tickSpacing = 60, a registered StrategyManager |
-| `afterInitialize` | Init accumulators; bind oracle and trigger |
+| `beforeInitialize` | **Admin-only** (sender holds `DEFAULT_ADMIN_ROLE`: the deploy script) and the **whole PoolKey** must equal the constructor's: currency0 = native ETH, currency1 = USDC, dynamic-fee flag, tickSpacing = 60, hooks = this; a registered StrategyManager; one pool only (owner, 2026-12-03: blocks an init front-run) |
+| `afterInitialize` | Bind the PoolKey (`PoolBound`); RiskEngine accumulators start at zero; oracle and trigger are already set by the constructor |
 | `beforeAddLiquidity` | **Revert unless `sender == StrategyManager`** (it calls the PoolManager inside its own unlock callback) |
 | `beforeRemoveLiquidity` | **Same gate** |
 | `beforeSwap` | Pricing (§5); fail-open; bounded gas |
