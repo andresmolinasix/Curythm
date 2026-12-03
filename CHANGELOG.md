@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### T0.3 Test harness
+
+- T0.3: `test/utils/Fixtures.sol`, the shared v4 test base for D, E and I1. It deploys the PoolManager (from its artifact), the v4 swap and modifyLiquidity test routers, a 6-decimal USDC mock, `MockPriceOracle` and a hook mined at a v1-flag address (CREATE2 factory). It initializes the native-ETH/USDC dynamic-fee pool (tickSpacing 60, tick −195,600) and seeds liquidity. Helpers cover liquidity and swaps, oracle price/sqrtPrice/lastMove, USDC/ETH price ↔ sqrtPriceX96 conversion, `coolCallOuts` for cold-gas measurements, time warping and labelled actors.
+- T0.3: `test/mocks/FeeOverrideV1Hook.sol`, a v1-flag hook whose `beforeSwap` returns a settable fee with `OVERRIDE_FEE_FLAG`.
+
 ### Oracle and build (owner decisions 2026-12-03)
 - A1: time-scaled recovery for `maxChangeBps` (+ 5 bps/s, timelock [1, 100]; a 30% crash admitted in 570 s); majority quorum; `maxUpdateAge` 60 s. ARCHITECTURE §6, BACKLOG A1, threat model T2.
 - `[profile.coverage]` uses its own `out-coverage/` and `cache-coverage/`, so its 200-run PoolManager no longer sits next to the default one in `out/` (ambiguous `deployCode`).
@@ -13,12 +18,8 @@
 ### B4 FeeClamp
 - B4: `FeeClamp` library (`src/libraries/FeeClamp.sol`): fee = clamp(⌈baseFee × min(m, maxMultiplierWad) / 1e18⌉, lo, hi) with hi = min(maxFee, MAX_LP_FEE), lo = min(minFee, hi). Rounds up only with a remainder (owner decision; m = 1x returns exactly baseFee, exact products at minFee/maxFee return that bound), always clamps (also m = 1x: the fail-open base-fee path `fee(baseFee, 1e18, …)` is clamped too), never reverts for any input. `isValidConfig` (minFee ≤ baseFee ≤ maxFee ≤ MAX_LP_FEE, 1x ≤ cap ≤ 2x; the cap ≥ 1x rule is an owner condition) for the hook's setters (D5). 379 gas inline (saturating branch 287). Fuzz: never exceeds the bounds; exact-ceiling reference.
 
-## Report
-
 ### B3 CounterMoveDiscount + CompositeTrigger
 - B3: `CounterMoveDiscount` (`src/CounterMoveDiscount.sol`): discount for swaps against a recent qualifying move; off by default (disabled, discount 1.0), discount ∈ [0.8, 1.0] (owner decision). `CompositeTrigger` (`src/CompositeTrigger.sol`): TimeWindow + Gap + CounterMove rules inside one contract (no sub-trigger calls), one SLOAD, never reverts; owner combination rule (max k of the surcharge rules that fire, else the discount, else 1x; a surcharged swap is never discounted; a rule that can't evaluate doesn't fire); defaults TimeWindow on (12 s / 5 / 2.0), Gap off (δ a required constructor argument), CounterMove off. Shared pure rules in `src/libraries/TriggerRules.sol`; B1/B2 unchanged, equivalence proven by fuzzing. Worst case 5,083 gas in-cap with all rules on (budget 5.5k, owner decision).
-
-## Report
 
 ### C3 Hedge-band logic
 - `src/libraries/HedgeBand.sol`: the hedge-band rule and the `HedgeIntent` both emitters build. gap = Δ_book + hedgePosition (signed; a short hedge is negative). `isNeeded` = |gap| > band (strict); `build`; `fromUpdate(RiskUpdate)` for the hook; `fromEngine(IRiskEngine, sqrtPriceX96)` for the strategy. Both stamp `block.timestamp`.
@@ -35,8 +36,6 @@
 ### B2 GapTrigger
 - B2: `GapTrigger` (`src/GapTrigger.sol`), an `IToxicityTrigger` for the research Step 4 fee-relative deviation: d = −sign(q)·(P_pool − P_ref)/P_ref, x = d − fee, m = k iff x > δ (strict), else 1x. P_pool from the swap's pre-swap `sqrtPriceX96`; P_ref = `oracle.price`; fee = immutable `baseFeePips` (must equal `HookConfig.baseFee`; protocol fee assumed 0). δ in signed pips, no default, bounded [−1_000, 2_000] (owner decision); k ∈ [1.0, 2.0]; both timelock-settable with events. Exact integer comparison, never reverts; worst case 3,711 gas in-cap (budget 4k, cap 8k). Matches the research definition on 280 real Base swaps (fixture) and the Python reference under ffi fuzz; 100% coverage.
 
-## Report
-
 ### C2 RiskEngine
 - `src/RiskEngine.sol` implements the frozen `IRiskEngine` (unchanged). `recordSwap`: hook only; flagged/unflagged volume (|amount1|, USDC) and LP fee (input × feePips; ETH fees at the oracle price, or the pool price after the swap if the oracle read failed); oracle-alert (age > `oracleAlertAge`, failed reads excluded), oracle-stale (`FEE_REASON_ORACLE_STALE`) and fail-open (oracle or trigger failed) counters; Δ_book = position Δ (rounded up, `LPMath`) + idle ETH; band = `bandEthPer10k` × LP position value (rounded down) / $10K; `RISK_FLAG_HEDGE_NEEDED` when |Δ_book + hedge| > band; `RISK_FLAG_LEFT_RANGE` when the previous swap's tick was in [tickLower, tickUpper) and this one is not. One position, no loops, no book functions. Returns exactly 192 bytes.
 - Storage: five packed slots read per swap (S0 config: hook, band, alert age; S1 counters, lastUpdate, lastTick; S2 volumes and fees; S3 last sqrtPrice and hedge; S4 position and idle ETH), three written (S1–S3). Δ_book is not stored: `riskState().deltaBook`, `deltaBookAt` and `hedgeBand()` compute it from S3 + S4.
@@ -47,8 +46,6 @@
 
 ### B1 TimeWindowTrigger
 - B1: `TimeWindowTrigger` (`src/TimeWindowTrigger.sol`), the default `IToxicityTrigger`. Returns k when the oracle's last move is strictly larger than `moveBps`, at most `W` s old (inclusive; a future timestamp counts as age 0) and in the swap's direction (up-move → `zeroForOne == false`, down-move → `zeroForOne == true`); otherwise 1x. Never reverts; one SLOAD; worst case 3,290 gas in-cap (budget 4k, cap 8k), 6,797 caller-side cold. Parameters (defaults W = 12 s, moveBps = 5, k = 2.0) are set by DEFAULT_ADMIN_ROLE (timelock) within W ∈ {1, 2, 5, 12}, k ∈ [1.0, 2.0], moveBps ∈ [1, 50] (owner decision), each with an event. Tests: exhaustive truth table (direction × side × age × size, 560 rows), fuzzing over W, k, moveBps, age and direction, and gas tests on `CallOutGasBase`; 100% coverage.
-
-## Report
 
 ### C1 LPMath
 - `src/libraries/LPMath.sol`: port of `test/reference/lp_math.py`. Human/WAD layer (amounts, value, xMax, liquidityFromValue, Δ, Γ, cash gamma, LVR rate, σ_fee, book lActive/Δ/Γ, strip bucket weights) and raw layer for an on-chain position at `sqrtPriceX96` via v4 `TickMath`/`SqrtPriceMath` (amounts, Δ, value, Γ, cash gamma; ETH/USDC 18/6 pool orientation).
