@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### H1: replay exporter (replay/exporter)
+- **H1 replay exporter** (`replay/exporter/`, Python). It turns Base 0.30% swaps (Parquet) and Binance 1 s klines
+  into ordered replay events, one deterministic `events-<day>.jsonl.gz` per UTC day. Each event is
+  `{ts, block, kind: oracleUpdate|swap, fields}`.
+  - It writes optional plain-JSON chunks for `vm.parseJson` (one homogeneous array per kind), a manifest, and a JSON
+    state checkpoint between per-day processes.
+  - Oracle updates come from G1's `ReferenceState` and `PushPolicy`: signal, deviation 10 bps, heartbeat 300 s,
+    with `sizeBps` capped at 65,535 and an alert. They are placed at the first block whose timestamp is at or after
+    the observation time plus the keeper latency (default 1 s; 0 and 2 s supported).
+  - Tie rule within a block: `auto` (update first only when latency is 0), `swaps-first` or `update-first`.
+  - Placement is asserted against the real oracle's checks: `maxUpdateAge` 60 s and `maxFutureDrift` 1 s.
+  - Block-time segments are fitted from the swaps and every swap is checked against them. 2026-11-05 switches from
+    2 s to 0.2 s blocks at derived block 53,556,128 (18:00:01 UTC). The block is flagged as derived, with its
+    uncertain window.
+  - CLI `python -m replay.exporter export|days|fixture|merge`. The `days` command runs one process per day and stops
+    without retrying if a process fails.
+  - Committed fixture `test/fixtures/replay/`: the G1 CI hour (2026-11-21 06:00–07:00 UTC) on base_030, 604 events.
+  - 105 pytest tests in `replay/tests/`.
+
 ### F1 — role matrix (design/roles.md, test/utils/RoleMatrix.sol)
 - **F1 roles**: `design/roles.md` lists every role, who holds it, and the functions each role may call, for the built
   contracts (hook, oracle, four triggers, RiskEngine) and the interface-only ones (strategy, vault, hedge reporter,
