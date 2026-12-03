@@ -4,7 +4,7 @@
 
 ### Oracle push rule and staleness (owner decisions 2026-12-03; ARCHITECTURE v1.5)
 - Accepted `design/changes/G1-oracle-typed-data.md`: EIP-712 typed data with narrow types; lastMove = ETHUSDT 1 s return, `sizeBps` = ceil; direction +1 = ETH up; A2's on-chain consistency check dropped.
-- Push on signal, price deviation (> 10 bps, price only) and a 300 s heartbeat; trigger uses `lastMove` within W; price and NAV staleness 360 s; `maxChangeBps` 150 with a recovery path (A1); deposit/withdraw haircut = deviation band.
+- Push on signal, price deviation (> 10 bps, price only) and a 300 s heartbeat; trigger uses `lastMove` within W; price and NAV staleness 360 s, `oracleAlertAge` 330 s; `maxChangeBps` 150 with a recovery path (A1); deposit/withdraw haircut = deviation band.
 - Trigger `moveBps` bounded to [1, 50]; GapTrigger δ in signed pips, bounded [−1_000, 2_000], no default; RiskEngine wired by a one-time admin `bind` (sequence S1). BACKLOG A1, A2, B1, E1, E5, G1 updated; sequences S2/S3/S4, threat model T1/T2/T3, interface map and review checklist updated.
 
 ### Integration setup (after `v1-frozen`)

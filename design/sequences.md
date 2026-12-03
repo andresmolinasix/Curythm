@@ -86,7 +86,7 @@ sequenceDiagram
     PM->>PM: execute swap at fee
     PM->>H: afterSwap(delta)
     H->>K: SafeCall.callExact(risk, riskGas, recordSwap(SwapRecord), 192)
-    H-->>H: emit SwapClassified; if HEDGE_NEEDED emit HedgeIntentRaised; if LEFT_RANGE emit OutOfRange; Alert if price age > 300 s
+    H-->>H: emit SwapClassified; if HEDGE_NEEDED emit HedgeIntentRaised; if LEFT_RANGE emit OutOfRange; Alert if price age > 330 s
     H-->>PM: (selector, 0)
 ```
 
@@ -101,7 +101,7 @@ Checks: after an up-move within W, an ETH buy (`zeroForOne == false`) pays k × 
 | Oracle returns the wrong length | length check | base | same |
 | Oracle price 0 or direction ∉ {−1,0,1} | post-decode validation | base | same |
 | Oracle price older than `maxOracleAge` (360 s) | `block.timestamp − ts` | base | `Alert(ORACLE_STALE)`, reason `ORACLE_STALE` |
-| Oracle price older than `oracleAlertAge` (300 s) but within 360 s | same | priced | `Alert(ORACLE_AGE)` |
+| Oracle price older than `oracleAlertAge` (330 s) but within 360 s | same | priced | `Alert(ORACLE_AGE)` |
 | Trigger fails (any of the above) | `ok`/length | base | `Alert(TRIGGER_FAILED)`, reason `TRIGGER_FAILED` |
 | Surcharge paused | `surchargePaused()` | base | reason `SURCHARGE_PAUSED` |
 | RiskEngine fails | `ok`/length | unchanged | `Alert(RISK_FAILED)`; no hedge/range events this swap |

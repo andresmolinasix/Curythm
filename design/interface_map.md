@@ -44,7 +44,7 @@ Mocks for each interface are in `test/mocks/`. `FailureModes` gives the oracle, 
 | … emit `SwapClassified` | `ICuratedHook.SwapClassified` (+ `reason` = `FEE_REASON_*`) |
 | … emit `HedgeIntent` if \|Δ − hedge\| > band | `RISK_FLAG_HEDGE_NEEDED` → `ICuratedEvents.HedgeIntentRaised(HedgeIntent)` |
 | … emit `OutOfRange` when the tick leaves the band | `RISK_FLAG_LEFT_RANGE` + `RiskUpdate.tickLower/Upper` → `ICuratedHook.OutOfRange` |
-| … emit `Alert` on staleness | `ICuratedHook.Alert` with `ALERT_ORACLE_AGE` (> `oracleAlertAge`, 300 s) and `ALERT_ORACLE_STALE` (> `maxOracleAge`, 360 s). The 1 s / 2 s values in `CuratedTypes` comments are pre-v1.5 defaults; the fields are unchanged |
+| … emit `Alert` on staleness | `ICuratedHook.Alert` with `ALERT_ORACLE_AGE` (> `oracleAlertAge`, 330 s) and `ALERT_ORACLE_STALE` (> `maxOracleAge`, 360 s). The 1 s / 2 s values in `CuratedTypes` comments are pre-v1.5 defaults; the fields are unchanged |
 | Not in v1: return-delta, JIT, custom curve, fee skimming | v1 flag set (`test/mocks/NoOpV1Hook.sol` `V1_FLAGS`; `HookMiner.t.sol` checks no return-delta flag); liquidity gate prevents JIT |
 
 ## §5 Pricing
@@ -75,7 +75,7 @@ Mocks for each interface are in `test/mocks/`. `FailureModes` gives the oracle, 
 | Price = Binance ETHUSDT ÷ smoothed USDCUSDT | `OracleState.price` (USDC per ETH, 1e18); computation **off-chain** (G1) |
 | Last-move record: timestamp, sign, size | `LastMove{timestamp, direction, sizeBps}` |
 | Pool-orientation price for the hook | `OracleState.sqrtPriceX96` / `PriceUpdate.sqrtPriceX96`; validated on `update` against `price` within `SQRT_PRICE_TOLERANCE_BPS` (1 bp), `PriceOracle__SqrtPriceMismatch` |
-| Price stale > 360 s → base fee; signal judged by `lastMove` age vs W (v1.5) | `HookConfig.oracleAlertAge` (300 s) / `maxOracleAge` (360 s); `IPriceOracle.isStale(maxAge)`; trigger reads `LastMove.timestamp` |
+| Price stale > 360 s → base fee; signal judged by `lastMove` age vs W (v1.5) | `HookConfig.oracleAlertAge` (330 s) / `maxOracleAge` (360 s); `IPriceOracle.isStale(maxAge)`; trigger reads `LastMove.timestamp` |
 | Pushed on signal, deviation (10 bps) and heartbeat (300 s) by N-of-M signed updaters (v1.5) | `IPriceOracle.update(PriceUpdate, bytes[] signatures)`, `hashUpdate`, `quorum()`/`setQuorum`; `Roles.ORACLE_SIGNER_ROLE`; errors `QuorumNotMet`, `UnauthorizedSigner`, `DuplicateSigner`, `SignersNotSorted` |
 | Updates ordered before swaps (priority fees, several updaters) | **Off-chain** (G1). On-chain: permissionless relay of signed payloads lets several relayers race |
 | Per-update bounds | `maxChangeBps`/`setMaxChangeBps`, `ChangeTooLarge`; monotonic `NonMonotonicTimestamp`; `maxFutureDrift`, `TimestampInFuture`; `InvalidLastMove` |

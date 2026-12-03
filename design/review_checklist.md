@@ -35,7 +35,7 @@ Swap path
 
 Maths
 - [ ] Amounts, values and `liquidityFromValue` round down (in favour of the vault).
-- [ ] Risk outputs (Δ, Γ, cash gamma, strip bucket weights) round toward the larger magnitude (overstate risk). Metrics (lvrRate, sigmaFee) floor.
+- [ ] Risk outputs (Δ, Γ, cash gamma, strip bucket weights) round toward the larger magnitude (overstate risk). Costs round up (lvrRate: overstate the cost). sigmaFee (a fee metric) rounds down.
 - [ ] Deposits and withdrawals carry the haircut h = deviation band (ARCHITECTURE §9).
 - [ ] LPMath reuses v4-core `TickMath` / `SqrtPriceMath` / `FullMath` where they cover the need. Library functions are `internal`.
 

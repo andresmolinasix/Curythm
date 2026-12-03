@@ -4,7 +4,8 @@
 > §2 (last-move rule, drop A2's on-chain check, with `sizeBps` = **ceil**) are adopted as written. §3's open options are
 > **decided** in ARCHITECTURE v1.5: option (b) (trigger uses `lastMove` within W; price and NAV staleness 360 s),
 > a price-only deviation push at 10 bps, `maxChangeBps` = 150 with a recovery path (A1), and a deposit/withdraw haircut
-> equal to the deviation band. Lane G will replace this file with its updated version when G1 merges.
+> equal to the deviation band. **This file on `main` is the only copy:** lane G edits it here (after rebasing onto
+> `main`) to record the §3 decisions. There is no parallel version on the lane branch.
 
 Status: **proposal** from Lane G (G1), for the integrator and Lane A (A1, A2, A3). No file in `src/interfaces/` changes:
 the frozen ABI (`PriceUpdate`, `OracleState`, `LastMove`, all full-width) stays as it is. This note fixes what the frozen
