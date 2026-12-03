@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### F2 — timelock (src/CuratedTimelock.sol, design/timelock.md)
+- **F2 timelock**:
+  - `src/CuratedTimelock.sol`: OpenZeppelin `TimelockController`.
+    - `minDelay` is bounded in code to [48 h, 14 d], in the constructor and in `updateDelay`
+      (`CuratedTimelock__DelayOutOfBounds`; the caller check comes first).
+    - It takes no optional admin (self-administered from deployment) and accepts explicit extra cancellers.
+  - Owner values (2026-12-03), recorded in `design/timelock.md` §2 and `design/roles.md` §7:
+    - delay 48 h;
+    - proposer and executor: the governance multisig;
+    - cancellers: the governance multisig and the guardian multisig (veto, T29);
+    - invariant `minDelay ≥ maxQueueDelay + 24 h`, with `maxQueueDelay ≤ 24 h` enforced in the vault (E5);
+    - no revoke-only oracle-signer path in v1.
+  - `design/timelock.md`: a bypass analysis (every route to a parameter or role, what stops it, and which test shows
+    it) and setter coverage on main.
+  - Test helpers: `test/utils/TimelockOps.sol` (schedule → wait → execute, single and batch, expect-revert, state
+    errors) and `test/utils/GovernanceFixtures.sol` (every built contract handed to the CuratedTimelock).
+  - Tests:
+    - `test/unit/CuratedTimelock.t.sol`: delay bounds at both edges and just beyond, constructor and `updateDelay`,
+      plus the role setup.
+    - `test/unit/Timelock.t.sol`: no bypass, including `test_guardianMultisig_canCancel_cannotScheduleOrExecute`
+      (T29).
+    - `test/fuzz/Bounds.fuzz.t.sol`: `testFuzz_boundsEnforced_*` for every bounded setter on main, executed through
+      the timelock (T9).
+    - `test/invariant/Governance.invariant.t.sol`: random actors, including the governance and guardian multisigs as
+      separate addresses, across every route.
+
 ### H1: replay exporter (replay/exporter)
 - **H1 replay exporter** (`replay/exporter/`, Python). It turns Base 0.30% swaps (Parquet) and Binance 1 s klines
   into ordered replay events, one deterministic `events-<day>.jsonl.gz` per UTC day. Each event is
