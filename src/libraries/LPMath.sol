@@ -21,7 +21,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 ///        `valueRaw`, and the price conversions they use.
 ///      - **Toward the larger magnitude** (overstate risk): Δ (`delta`, `deltaBook`, `deltaRaw`), Γ (`gamma*`,
 ///        `gammaBook`), cash gamma (`cashGamma*`) and the strip bucket weights (a decomposition of Δ by strike).
-///      - Floor (metrics, not balances or risk limits): `lvrRate`, `sigmaFee`. `lActive` is exact.
+///      - **Up** (a cost, overstated): `lvrRate`. Floor (a metric): `sigmaFee`. `lActive` is exact.
 ///      Products and divisions use v4-core `FullMath` (`mulDiv` / `mulDivRoundingUp`); √ uses OZ `Math.sqrt` (v4-core
 ///      has none). Results match `lp_math.py` to ~1e-15 relative on well-conditioned inputs (`diff/`, profile `diff`).
 ///      Domain: prices must be > 0 and ranges must satisfy 0 < Pa < Pb. Prices and L up to ~1e30 WAD are safe from
@@ -199,10 +199,13 @@ library LPMath {
 
     // ----------------------------------------------------------------------------------------- income / cost
 
-    /// @notice Frictionless LVR bound ℓ = σ²·L·√P / 4, USDC per year, in range (`lp_math.lvr_rate`).
+    /// @notice Frictionless LVR bound ℓ = σ²·L·√P / 4, USDC per year, in range, rounded UP (a cost, overstated)
+    ///         (`lp_math.lvr_rate`).
     function lvrRate(uint256 sigma, uint256 liquidity, uint256 price) internal pure returns (uint256) {
-        uint256 variance = FullMath.mulDiv(sigma, sigma, WAD);
-        return FullMath.mulDiv(FullMath.mulDiv(variance, liquidity, WAD), sqrtWad(price), WAD) / 4;
+        uint256 variance = FullMath.mulDivRoundingUp(sigma, sigma, WAD);
+        uint256 fourTimes =
+            FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(variance, liquidity, WAD), _sqrt(price, true), WAD);
+        return (fourTimes + 3) / 4;
     }
 
     /// @notice Fee-implied volatility σ_fee = √(4F / (L√P)) (README §5.3; `lp_math.sigma_fee`).
