@@ -1,0 +1,127 @@
+{
+  "block_time": {
+    "segments": [
+      {
+        "first_day": "2026-11-21",
+        "offset_ms": 1783190375600,
+        "period_ms": 200
+      }
+    ],
+    "switches": []
+  },
+  "days": [
+    {
+      "bars": 3600,
+      "block_time": {
+        "segments": [
+          {
+            "end_block": null,
+            "first_seen_block": 60255961,
+            "last_seen_block": 60269014,
+            "offset_ms": 1783190375600,
+            "period_ms": 200,
+            "start_block": 60255961,
+            "switch_block_derived": false,
+            "uncertain_from_block": null,
+            "uncertain_to_block": null
+          }
+        ],
+        "updates_in_uncertain_window": 0
+      },
+      "clamped_alerts": 0,
+      "day": "2026-11-21",
+      "events": {
+        "oracleUpdate": 428,
+        "swap": 176,
+        "total": 604
+      },
+      "gaps": {
+        "by_length": {
+          "1": 0,
+          "2-5": 0,
+          "6-60": 0,
+          ">60": 0
+        },
+        "missing_seconds": 0,
+        "outages": [],
+        "runs": 0
+      },
+      "moves": 354,
+      "outputs": {
+        "chunks": [],
+        "events": {
+          "bytes": 34709,
+          "path": "events-2026-11-21.jsonl.gz",
+          "sha256": "56417d97e4b4735e5787c1f45ef08b4d60d60ee2a0ac5a683a851427e4bc69d5"
+        }
+      },
+      "push_reasons": {
+        "deviation": 73,
+        "first": 1,
+        "fresh": 0,
+        "heartbeat": 0,
+        "signal": 354
+      },
+      "run": {
+        "memory": {
+          "arrow_peak_bytes": 0,
+          "process_peak_rss_bytes": 88952832,
+          "py_peak_bytes": null,
+          "rss_peak_bytes": 87887872
+        },
+        "seconds": 0.933
+      },
+      "saturday": true,
+      "state_in": null,
+      "state_out": {
+        "bytes": 3360,
+        "path": "state-after-2026-11-21.json",
+        "sha256": "2d5ec1df3ab13b0e25dee86e388627cf911cad8a6a7b31f6262fb54646059bc0"
+      },
+      "swaps_scan": {
+        "bytes_scanned": 32925,
+        "distinct_bytes_new": 17754,
+        "file_bytes": 17754
+      },
+      "updates_carried_in": 0,
+      "updates_carried_out": 0,
+      "weekday": "Saturday",
+      "window": [
+        1795240801,
+        1795244401
+      ]
+    }
+  ],
+  "format_version": 1,
+  "pool": "base_030",
+  "run": {
+    "format_version": 1,
+    "git_commit": "f3f5398e071164b50d9403ded4fc0e947d061158",
+    "pyarrow": "26.0.1",
+    "python": "3.11.4"
+  },
+  "settings": {
+    "deviation_bps": 10.0,
+    "heartbeat_s": 300,
+    "keep_fresh_s": 0,
+    "latency_s": 1,
+    "move_bps": 5.0,
+    "pool": "base_030",
+    "tie_resolved": "swaps-first",
+    "tie_rule": "auto"
+  },
+  "sources": [
+    {
+      "bytes": 36098,
+      "path": "test/fixtures/g1/ci_hour_bars.csv.gz",
+      "role": "bars_fixture",
+      "sha256": "44e37e30621765bb5e5b37e5bc14217d82f699b7b1ba33e360c168222782865f"
+    },
+    {
+      "bytes": 17754,
+      "path": "test/fixtures/replay/ci_hour_swaps.parquet",
+      "role": "swaps",
+      "sha256": "e193a40985726e40152585cbaa1bd3459200b94fa2c0368fb6c8327043ce8cc8"
+    }
+  ]
+}

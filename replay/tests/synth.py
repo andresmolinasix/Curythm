@@ -73,3 +73,61 @@ def swaps_2s(first_block: int, n: int, step: int = 3, per_block: int = 1) -> lis
             out.append(make_swap(b, 10 + j, ts_2s(b), i))
             i += 1
     return out
+
+
+# --- bars and multi-day swap data (G1-dependent tests) ------------------------------------------------------------
+
+import random
+import zipfile
+
+from keepers.oracle_updater.source import Bar
+
+
+def make_bars(start_ts: int, n: int, seed: int = 1, price: float = 3000.0, jumps: dict | None = None, skip=()) -> list:
+    """Aligned 1 s bars ``ts = start_ts .. start_ts + n - 1`` (skipping ``skip``): ETHUSDT a tick random walk with an
+    occasional > 5 bps step; ``jumps`` = {ts: multiplier} forces large moves (e.g. the clamp). USDCUSDT near 1."""
+    rnd = random.Random(seed)
+    cents = int(round(price * 100))
+    out = []
+    jumps = jumps or {}
+    skip = set(skip)
+    for i in range(n):
+        ts = start_ts + i
+        r = rnd.random()
+        if ts in jumps:
+            cents = max(1, int(cents * jumps[ts]))
+        elif r < 0.01:
+            cents += rnd.choice([-1, 1]) * rnd.randint(200, 600)  # ~7–20 bps at $3,000: a move
+        else:
+            cents += rnd.randint(-30, 30)
+        cents = max(cents, 100)
+        if ts in skip:
+            continue
+        u = 100_000_000 + rnd.randint(-30, 30) * 1000
+        out.append(Bar(ts, f"{cents // 100}.{cents % 100:02d}", f"{u // 10**8}.{u % 10**8:08d}"))
+    return out
+
+
+def day_swaps_fifth(day_start_ts: int, n: int, seed: int = 2, start_index: int = 0) -> list:
+    """``n`` swaps spread over one day under the 0.2 s segment, with their block-within-second position."""
+    rnd = random.Random(seed)
+    secs = sorted(rnd.sample(range(day_start_ts, day_start_ts + 86_400), n))
+    out, last = [], None
+    for i, t in enumerate(secs):
+        first = -((FIFTH_S_OFFSET - 1000 * t) // 200)
+        b = first + rnd.randint(0, 4)
+        li = 0 if b != last else out[-1].log_index + 1
+        out.append(make_swap(b, li + rnd.randint(0, 3) if b != last else li, t, start_index + i))
+        last = b
+    return out
+
+
+def write_binance_zip(path: str, bars: list, which: str) -> None:
+    """A raw Binance daily zip (no header; open time in µs, close in column 4) holding the ETH or USDC closes."""
+    rows = []
+    for b in bars:
+        close = b.eth_close if which == "eth" else b.usdc_close
+        ot = (b.ts - 1) * 1_000_000
+        rows.append(f"{ot},{close},{close},{close},{close},1.0,{ot + 999_999},1.0,1,0.5,0.5,0")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(path.replace("\\", "/").rsplit("/", 1)[-1].replace(".zip", ".csv"), "\n".join(rows) + "\n")
