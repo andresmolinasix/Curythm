@@ -1,0 +1,10 @@
+# Files under src/ whose inline-assembly lines are excluded from the 90% line-coverage gate.
+# forge coverage does not record hits for Yul statements, so those lines always read 0. Exclusion is NOT automatic:
+# any src/ file with assembly that is missing here fails the gate. Adding an entry needs integrator approval.
+#
+# Format:  <src file> | <test file> | <named behaviour tests, comma-separated>
+# Every named test must exist as `function <name>(` in the test file (checked by the gate) and pass (test job).
+# Call-type assembly must name one test per behaviour: normal copy, revert, revert without data, empty return,
+# short return, long return, returnbomb, out-of-gas (plus no-code and insufficient-gas where relevant).
+
+src/libraries/SafeCall.sol | test/unit/SafeCall.t.sol | test_staticcallExact_normal_copiesExactBytes, test_staticcallExact_revert, test_staticcallExact_revertEmpty, test_staticcallExact_emptyReturn, test_staticcallExact_shortReturn, test_staticcallExact_longReturn, test_staticcallExact_returnBomb, test_staticcallExact_outOfGas, test_staticcallExact_noCode, test_staticcallExact_insufficientGas_reverts, test_callExact_normal_copiesExactBytes, test_callExact_revert, test_callExact_revertEmpty, test_callExact_emptyReturn, test_callExact_shortReturn, test_callExact_longReturn, test_callExact_returnBomb, test_callExact_outOfGas, test_callExact_noCode, test_callExact_insufficientGas_reverts

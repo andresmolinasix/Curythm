@@ -2,7 +2,7 @@
 
 Every rule in ARCHITECTURE §4–§11 maps to a function, event, error, struct or constant in the T0.2 interfaces. Rules with no on-chain surface are marked **off-chain**, with the lane that owns them. File names are relative to `src/interfaces/`.
 
-Status: **frozen at tag `v1-frozen`.** Any change to `src/interfaces/` or `src/libraries/SafeCall.sol` needs a design note in `design/notes/`.
+Status: **frozen at tag `v1-frozen`.** Any change to `src/interfaces/` or `src/libraries/SafeCall.sol` needs a design note in `design/changes/<task-id>.md` and integrator approval.
 
 ## Files
 

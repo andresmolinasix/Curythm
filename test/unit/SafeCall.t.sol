@@ -60,6 +60,8 @@ contract GasProbe {
 
 contract SafeCallTest is Test {
     uint256 internal constant CAP = 50_000;
+    /// @dev RiskEngine mock writes storage, so it needs a larger cap than the view calls.
+    uint256 internal constant RISK_CAP = 300_000;
 
     SafeCallHarness internal h;
     MockPriceOracle internal oracle;
@@ -76,7 +78,11 @@ contract SafeCallTest is Test {
         readData = abi.encodeCall(IPriceOracle.read, ());
     }
 
-    function test_normal_returnsExactPayload() public view {
+    // ------------------------------------------------------------------ named behaviour tests
+    // One test per branch of SafeCall's assembly, for each entry point. These names are listed in
+    // .github/coverage-assembly-allowlist.txt; the coverage gate fails if any of them is missing.
+
+    function test_staticcallExact_normal_copiesExactBytes() public view {
         (bool ok, bytes memory ret) = h.staticcallExact(address(oracle), CAP, readData, ORACLE_READ_RETURN_LENGTH);
         assertTrue(ok);
         assertEq(ret.length, ORACLE_READ_RETURN_LENGTH);
@@ -85,29 +91,86 @@ contract SafeCallTest is Test {
         assertEq(s.sqrtPriceX96, 4_339_505_179_874_779_489_431_521);
     }
 
-    function test_everyFailureMode_isNotOk_andCopiesNothing() public {
-        FailureModes.Mode[7] memory modes = [
-            FailureModes.Mode.Revert,
-            FailureModes.Mode.RevertEmpty,
-            FailureModes.Mode.EmptyReturn,
-            FailureModes.Mode.ShortReturn,
-            FailureModes.Mode.LongReturn,
-            FailureModes.Mode.BurnGas,
-            FailureModes.Mode.ReturnBomb
-        ];
-        for (uint256 i; i < modes.length; ++i) {
-            oracle.setMode(modes[i]);
-            (bool ok, bytes memory ret) = h.staticcallExact(address(oracle), CAP, readData, ORACLE_READ_RETURN_LENGTH);
-            assertFalse(ok, "not ok");
-            assertEq(ret.length, 0, "nothing copied");
-        }
+    function test_staticcallExact_revert() public {
+        _assertStaticFails(FailureModes.Mode.Revert);
     }
 
-    function test_noCodeTarget_isNotOk() public {
+    function test_staticcallExact_revertEmpty() public {
+        _assertStaticFails(FailureModes.Mode.RevertEmpty);
+    }
+
+    function test_staticcallExact_emptyReturn() public {
+        _assertStaticFails(FailureModes.Mode.EmptyReturn);
+    }
+
+    function test_staticcallExact_shortReturn() public {
+        _assertStaticFails(FailureModes.Mode.ShortReturn);
+    }
+
+    function test_staticcallExact_longReturn() public {
+        _assertStaticFails(FailureModes.Mode.LongReturn);
+    }
+
+    function test_staticcallExact_returnBomb() public {
+        _assertStaticFails(FailureModes.Mode.ReturnBomb);
+    }
+
+    function test_staticcallExact_outOfGas() public {
+        _assertStaticFails(FailureModes.Mode.BurnGas);
+    }
+
+    function test_staticcallExact_noCode() public {
         (bool ok, bytes memory ret) = h.staticcallExact(makeAddr("eoa"), CAP, readData, ORACLE_READ_RETURN_LENGTH);
         assertFalse(ok);
         assertEq(ret.length, 0);
     }
+
+    function test_callExact_normal_copiesExactBytes() public {
+        SwapRecord memory r;
+        r.flagged = true;
+        (bool ok, bytes memory ret) = h.callExact(address(risk), RISK_CAP, _recordData(r), RISK_RECORD_RETURN_LENGTH);
+        assertTrue(ok);
+        assertEq(ret.length, RISK_RECORD_RETURN_LENGTH);
+        abi.decode(ret, (RiskUpdate));
+        assertEq(risk.riskState().flaggedSwapCount, 1, "state changed through call");
+    }
+
+    function test_callExact_revert() public {
+        _assertCallFails(FailureModes.Mode.Revert);
+    }
+
+    function test_callExact_revertEmpty() public {
+        _assertCallFails(FailureModes.Mode.RevertEmpty);
+    }
+
+    function test_callExact_emptyReturn() public {
+        _assertCallFails(FailureModes.Mode.EmptyReturn);
+    }
+
+    function test_callExact_shortReturn() public {
+        _assertCallFails(FailureModes.Mode.ShortReturn);
+    }
+
+    function test_callExact_longReturn() public {
+        _assertCallFails(FailureModes.Mode.LongReturn);
+    }
+
+    function test_callExact_returnBomb() public {
+        _assertCallFails(FailureModes.Mode.ReturnBomb);
+    }
+
+    function test_callExact_outOfGas() public {
+        _assertCallFails(FailureModes.Mode.BurnGas);
+    }
+
+    function test_callExact_noCode() public {
+        SwapRecord memory r;
+        (bool ok, bytes memory ret) = h.callExact(makeAddr("eoa"), RISK_CAP, _recordData(r), RISK_RECORD_RETURN_LENGTH);
+        assertFalse(ok);
+        assertEq(ret.length, 0);
+    }
+
+    // ------------------------------------------------------------------ properties
 
     function test_returnBomb_boundedGas_vsNaive() public {
         oracle.setMode(FailureModes.Mode.ReturnBomb);
@@ -134,35 +197,19 @@ contract SafeCallTest is Test {
         assertLe(received, CAP);
     }
 
-    function test_insufficientGas_reverts() public {
+    function test_staticcallExact_insufficientGas_reverts() public {
         uint256 required = h.requiredGas(CAP);
         vm.expectPartialRevert(SafeCall.SafeCall__InsufficientGas.selector);
         h.staticcallExact{gas: required - 1_000}(address(oracle), CAP, readData, ORACLE_READ_RETURN_LENGTH);
     }
 
-    function test_insufficientGas_revertsForCallExact() public {
+    function test_callExact_insufficientGas_reverts() public {
         SwapRecord memory r;
         uint256 required = h.requiredGas(CAP);
         vm.expectPartialRevert(SafeCall.SafeCall__InsufficientGas.selector);
         h.callExact{gas: required - 1_000}(
             address(risk), CAP, abi.encodeCall(IRiskEngine.recordSwap, (r)), RISK_RECORD_RETURN_LENGTH
         );
-    }
-
-    function test_callExact_normalAndFailure() public {
-        SwapRecord memory r;
-        r.flagged = true;
-        bytes memory data = abi.encodeCall(IRiskEngine.recordSwap, (r));
-
-        (bool ok, bytes memory ret) = h.callExact(address(risk), 300_000, data, RISK_RECORD_RETURN_LENGTH);
-        assertTrue(ok);
-        abi.decode(ret, (RiskUpdate));
-        assertEq(risk.riskState().flaggedSwapCount, 1, "state changed through call");
-
-        risk.setMode(FailureModes.Mode.Revert);
-        (ok, ret) = h.callExact(address(risk), 300_000, data, RISK_RECORD_RETURN_LENGTH);
-        assertFalse(ok);
-        assertEq(ret.length, 0);
     }
 
     function testFuzz_wrongExpectedLength_isNotOk(uint256 expected) public view {
@@ -175,5 +222,26 @@ contract SafeCallTest is Test {
 
     function test_requiredGas_formula() public view {
         assertEq(h.requiredGas(63_000), 64_000 + SafeCall.CALL_OVERHEAD);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    function _assertStaticFails(FailureModes.Mode m) internal {
+        oracle.setMode(m);
+        (bool ok, bytes memory ret) = h.staticcallExact(address(oracle), CAP, readData, ORACLE_READ_RETURN_LENGTH);
+        assertFalse(ok, "not ok");
+        assertEq(ret.length, 0, "nothing copied");
+    }
+
+    function _assertCallFails(FailureModes.Mode m) internal {
+        risk.setMode(m);
+        SwapRecord memory r;
+        (bool ok, bytes memory ret) = h.callExact(address(risk), RISK_CAP, _recordData(r), RISK_RECORD_RETURN_LENGTH);
+        assertFalse(ok, "not ok");
+        assertEq(ret.length, 0, "nothing copied");
+    }
+
+    function _recordData(SwapRecord memory r) internal pure returns (bytes memory) {
+        return abi.encodeCall(IRiskEngine.recordSwap, (r));
     }
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Integration setup (after `v1-frozen`)
+- Coverage gate rewritten in Python (`.github/scripts/coverage_gate.py`): inline-assembly lines are excluded only for files on `.github/coverage-assembly-allowlist.txt` whose named behaviour tests exist. Any other assembly fails the gate. SafeCall now has one named test per behaviour for both entry points.
+- Gas baseline: `.gas-snapshot` committed (default profile, no fuzz/invariant). CI checks it exactly on `main` and reports diffs elsewhere; `.github/scripts/gas_diff.py` flags hook-callback tests more than 5% more expensive.
+- README: minimum gas margin integrators must add to swaps (T22); ARCHITECTURE §12: provisional gas caps.
+- `CLAUDE.md` session rules; `changes/` (changelog fragments) and `design/changes/` (interface-change requests).
+- History rewritten to drop AI co-author trailers (trees unchanged; `v1-frozen` re-pointed).
+
 ### T0.2 Interfaces + mocks (tagged `v1-frozen`)
 - `src/interfaces/`: ICuratedHook, IToxicityTrigger, IPriceOracle, IRiskEngine, IStrategyManager, ICuratedVault (ERC-4626 + FIFO queue), IHedgeReporter, IGuardian, plus ISwapAdapter, ILendingAdapter (off in v1), ICuratedEvents, Roles and CuratedTypes (structs, units, codes).
 - Fail-open wire format: oracle `read()` returns 192 bytes, trigger `multiplier()` 32 bytes, RiskEngine `recordSwap()` 192 bytes; full-width types only, so any payload of the right length decodes without reverting.

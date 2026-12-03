@@ -261,6 +261,7 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 | reduced multiplier | 1.5× | < normal cap | Timelock |
 | maxQueueDelay | 24 h | 1 h–7 d | Timelock |
 | max margin transfer | TBD (pilot) | per call | Timelock |
+| oracleGas / triggerGas / riskGas | 30k / 30k / 150k (**provisional**; measured in A3/C2, set in D5, confirmed in I5) | bounded in code (D5); swaps need ≈ (Σ caps × 64/63 + 15k) × (64/63)⁴ extra gas, ≈ 243k provisional (README, integrators) | Timelock |
 | lending enabled | false | — | Timelock |
 | hedge band | 0.5 ETH per $10K | 0.5–1.0 | Timelock |
 | USDC buffer target | 15% of NAV | 10–20% | Timelock |

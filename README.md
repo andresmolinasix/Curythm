@@ -8,7 +8,28 @@ A Uniswap v4 hook and vault for an ETH/USDC 0.30% dynamic-fee pool. The hook pri
 - Committed test data: `test/fixtures/vectors.json` (README §12 vectors with reference values) and `test/reference/lp_math.py` + `gen_vectors.py` (`python test/reference/gen_vectors.py` regenerates the fixture)
 - Interfaces frozen at tag `v1-frozen`: `src/interfaces/`, `src/libraries/SafeCall.sol`; rule map, sequences and threat model in `design/`
 
-Status: **T0.1 scaffold.** No production contracts yet.
+Status: **interfaces frozen (`v1-frozen`).** Production contracts are being built in lanes (BACKLOG §3).
+
+## Integrators: gas limit for swaps in this pool
+
+The hook never lets a broken dependency revert a swap (fail-open), **but it does revert a swap sent with too little gas.** Before each call-out (oracle and trigger in `beforeSwap`, RiskEngine in `afterSwap`) the hook checks it can forward the full gas cap. If not, it reverts with `SafeCall__InsufficientGas(uint256 gasLeft, uint256 required)` (selector `0x71a3e284`). This stops a swapper from starving the oracle or trigger call so that it fails open and skips the surcharge (threat T22, `design/threat_model.md`).
+
+**Minimum margin** on top of the gas a normal swap in a plain v4 pool uses:
+
+```
+margin = ((oracleGas + triggerGas + riskGas) × 64/63 + 3 × 5,000) × (64/63)^d
+```
+
+- The caps are read from `hook.config()` (`HookConfig.oracleGas`, `triggerGas`, `riskGas`). They are governance parameters, so recompute after a `ConfigSet` event.
+- `× 64/63 + 5,000` per call is what `SafeCall.requiredGas(cap)` checks at the hook (`SafeCall.CALL_OVERHEAD` = 5,000).
+- `(64/63)^d` covers EIP-150 retention on the way down to the hook. With the v4 unlock pattern, d = 4 (router → `PoolManager.unlock` → `router.unlockCallback` → `PoolManager.swap` → hook). Add 1 for each extra frame your router adds, such as a multicall wrapper.
+- This is conservative: it assumes every callee burns its whole cap. Normal calls use far less.
+
+With the **provisional** caps (30,000 / 30,000 / 150,000; ARCHITECTURE §12; final values in D5 and I5) and d = 4, the margin is **≈ 243,000 gas**. Use 250,000.
+
+- `eth_estimateGas` already finds a limit that passes the check (the check reverts below it), so estimated swaps work. Keep your usual buffer, because state (cold vs warm slots) can change between estimation and inclusion.
+- Hard-coded gas limits (aggregator gas tables, solver quotes) must include the margin above.
+- `SafeCall__InsufficientGas` means "raise the gas limit". It is not a hook or oracle failure, and resending with more gas succeeds.
 
 ## Setup
 

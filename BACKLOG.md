@@ -21,6 +21,9 @@
 | Data | Raw research data is read-only. Replay fixtures are generated into `replay/fixtures/` (git-ignored if large). |
 | Done | Code + tests + NatSpec + a short `CHANGELOG` entry; acceptance criteria met; CI green. |
 | Fail-open calls | Every call the hook makes goes through `src/libraries/SafeCall.sol` (exact length, bounded copy, full cap or revert). Never `try/catch` or a plain `(ok, data) = target.staticcall(...)` on the swap path. |
+| Inline assembly | Only in files on `.github/coverage-assembly-allowlist.txt` (integrator approval), each with one named test per behaviour; any other assembly fails the coverage gate. |
+| Gas | `.gas-snapshot` on `main` (default profile, no fuzz/invariant). Lanes do not commit it; the integrator regenerates it at each merge and reports the diff. A hook-callback test (`test_gas_<callback>_<case>`) more than 5% more expensive needs the owner's approval. |
+| Lane workflow | Worktree per lane, rules in `CLAUDE.md`; changelog fragments in `changes/<task-id>.md`; interface-change requests in `design/changes/<task-id>.md`. The integrator merges in the order C → B → A → F → D → E → G/H. |
 | Commits | Plain messages; no AI co-author trailers. |
  
 ---
@@ -58,7 +61,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 ### T0.2 Interfaces + mocks (FREEZE)
 - **Depends on:** T0.1
 - **Deliverables:** `src/interfaces/` — `ICuratedHook`, `IToxicityTrigger`, `IPriceOracle`, `IStrategyManager`, `ICuratedVault` (ERC-4626 + queue), `IRiskEngine`, `IHedgeReporter`, `IGuardian`, plus `ISwapAdapter`, `ILendingAdapter`, `ICuratedEvents`, `Roles`, `CuratedTypes`; `src/libraries/SafeCall.sol`; `test/mocks/` for each interface (with `FailureModes`); `test/fixtures/vectors.json` + `test/reference/lp_math.py`; `design/interface_map.md`, `design/sequences.md`, `design/threat_model.md`.
-- **Acceptance:** compiles; every rule in ARCHITECTURE §4–§11 maps to an interface function or event (`design/interface_map.md`); fixed-size full-width returns for oracle (192 B), trigger (32 B) and RiskEngine (192 B); interfaces tagged `v1-frozen`. **Status: done (tag `v1-frozen`).** Changes after the tag need a design note in `design/notes/`.
+- **Acceptance:** compiles; every rule in ARCHITECTURE §4–§11 maps to an interface function or event (`design/interface_map.md`); fixed-size full-width returns for oracle (192 B), trigger (32 B) and RiskEngine (192 B); interfaces tagged `v1-frozen`. **Status: done (tag `v1-frozen`).** Changes after the tag need a design note in `design/changes/<task-id>.md` and integrator approval.
 - **Prompt:**
   > From ARCHITECTURE.md v1.3, write Solidity interfaces only (no logic) for CuratedHook, IToxicityTrigger, IPriceOracle, IStrategyManager, ICuratedVault (one ERC-4626 vault, USDC asset, with buffer and withdrawal-queue functions: requestRedeem, processQueue, claim), IRiskEngine, IHedgeReporter and IGuardian, plus shared structs, events and custom errors. Add a mock for each in test/mocks. Produce design/interface_map.md mapping every rule in ARCHITECTURE §4–§11 to a function/event. Then tag the commit v1-frozen; later changes require a design note.
  
@@ -109,9 +112,9 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 |---|---|---|
 | D1 | `CuratedHook` skeleton on OpenZeppelin `BaseHook`; v1 permissions; `beforeInitialize` checks (dynamic fee, tickSpacing 60, registered strategy) | Rejects non-conforming pools |
 | D2 | Liquidity gate: `beforeAdd/RemoveLiquidity` revert unless `sender == StrategyManager` | Tests: third party reverts; strategy succeeds via unlock callback |
-| D3 | `beforeSwap` pricing through **`SafeCall.staticcallExact`** to oracle (192 B) and trigger (32 B) (ARCHITECTURE §5) | Fail-open tests for every `FailureModes` mode incl. returnbomb, plus no-code targets, invalid decoded values and stale oracle: base fee, swap succeeds; swap with too little gas reverts `SafeCall__InsufficientGas` |
-| D4 | `afterSwap` accounting (fail-open via `SafeCall.callExact`, 192 B): classify swap, update RiskEngine accumulators, emit `SwapClassified`, `HedgeIntent`, `OutOfRange`, `Alert` | Event tests; no revert paths reachable by users; gas budget documented |
-| D5 | Parameter setters behind roles/timelock with bounds (k ≤ 2.0, W ∈ allowed set, trigger swap) | Access-control tests |
+| D3 | `beforeSwap` pricing through **`SafeCall.staticcallExact`** to oracle (192 B) and trigger (32 B) (ARCHITECTURE §5) | Fail-open tests for every `FailureModes` mode incl. returnbomb, plus no-code targets, invalid decoded values and stale oracle: base fee, swap succeeds; swap with too little gas reverts `SafeCall__InsufficientGas`; gas tests `test_gas_beforeSwap_<case>` in `.gas-snapshot` |
+| D4 | `afterSwap` accounting (fail-open via `SafeCall.callExact`, 192 B): classify swap, update RiskEngine accumulators, emit `SwapClassified`, `HedgeIntent`, `OutOfRange`, `Alert` | Event tests; no revert paths reachable by users except insufficient gas; gas tests `test_gas_afterSwap_<case>`; gas budget documented |
+| D5 | Parameter setters behind roles/timelock with bounds (k ≤ 2.0, W ∈ allowed set, trigger swap, gas caps); final default gas caps (replace the provisional 30k/30k/150k) | Access-control tests; README integrator gas margin updated |
  
 **Prompt (D3):**
 > Implement CuratedHook._beforeSwap on OpenZeppelin BaseHook: read IPriceOracle through SafeCall.staticcallExact (192 bytes); if stale beyond maxOracleAge, or the decoded values are invalid, return the base fee; otherwise call trigger.multiplier(...) through SafeCall.staticcallExact (32 bytes), cap m at maxMultiplierWad, clamp baseFee × m to [minFee, maxFee], and return fee | OVERRIDE_FEE_FLAG; on any failure return the base fee. A dependency must never make a user swap revert. Tests: normal, surcharged (both directions), stale oracle, and every FailureModes mode on oracle and trigger.
@@ -167,7 +170,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 | I2 | Anvil E2E: deploy script (`script/Deploy.s.sol`), keepers live against Anvil, scripted scenario | I1, G | One command spins up and runs the scenario |
 | I3 | Historical replay: 1 day → 1 week → 1 month → full Base 0.30% test period; reconciliation (H4) per window | I2, H | Reconciles with Route v1 numbers committed as `test/fixtures/route_v1_targets.json`; report `design/replay_reconciliation.md` |
 | I4 | Invariants & adversarial: stateful fuzzing (handlers for swaps, deposits, withdraws, re-centre, oracle updates); attack tests (oracle stale/race, waiting out W, sandwich re-centre, NAV manipulation, keeper failure) | I1 | Invariants hold; each threat in `design/threat_model.md` has a test |
-| I5 | Security & gas: slither + `forge lint` clean or triaged (Aderyn is retired); gas snapshots; `beforeSwap`/`afterSwap` gas budget documented | I4 | Report `design/security_gas.md` |
+| I5 | Security & gas: slither + `forge lint` clean or triaged (Aderyn is retired); gas snapshots; `beforeSwap`/`afterSwap` gas budget documented; integrator gas margin (README) confirmed from measurements | I4 | Report `design/security_gas.md` |
 | I6 | Release candidate: parameter file from research gates (trigger default, k, cap), deployment runbook, pilot config; **pre-deployment hardfork check** of the target chain (if Osaka isn't confirmed, rebuild with `evm_version = "prague"` and re-run all tests) | I3, I5, research gates | Tagged `v1.0.0-rc1` |
  
 ---
@@ -199,5 +202,5 @@ Yield class (unhedged) · ERC-7540 async + ERC-7887 cancel · ERC-7575 ETH entry
  
 ## 7. Global prompt header (prepend to every task prompt)
  
-> You are working on the Curated Liquidity Hook. Requirements: ARCHITECTURE.md v1.4, design/ (interface_map, sequences, threat_model), research/curated_route_v1.md (local). Toolchain: Foundry v1.10.1 (pinned), Soldeer (no submodules), latest stable Solidity for our contracts (exact pragma), OpenZeppelin uniswap-hooks BaseHook and OpenZeppelin Contracts. Code against the frozen interfaces in src/interfaces and the mocks in test/mocks; do not edit interfaces without a design note in design/notes/ (they are tagged v1-frozen). Every hook call-out goes through src/libraries/SafeCall.sol. Work on branch lane-<X>/<task-id>. Deliver code, NatSpec, unit + fuzz tests (and invariants where state accumulates), and a CHANGELOG line. Stop and report if a requirement is ambiguous instead of guessing.
+> You are working on the Curated Liquidity Hook. Requirements: ARCHITECTURE.md v1.4, design/ (interface_map, sequences, threat_model), research/curated_route_v1.md (local). Toolchain: Foundry v1.10.1 (pinned), Soldeer (no submodules), latest stable Solidity for our contracts (exact pragma), OpenZeppelin uniswap-hooks BaseHook and OpenZeppelin Contracts. Code against the frozen interfaces in src/interfaces and the mocks in test/mocks; never edit src/interfaces (tagged v1-frozen), ARCHITECTURE.md, BACKLOG.md or CHANGELOG.md; if an interface change is needed, stop and write design/changes/<task-id>.md. Every hook call-out goes through src/libraries/SafeCall.sol. Work on branch lane-<X>/<task-id>. Deliver code, NatSpec, unit + fuzz tests (and invariants where state accumulates), and a changelog line in changes/<task-id>.md. Hook-callback gas tests are named test_gas_<callback>_<case>. Stop and report if a requirement is ambiguous instead of guessing. Session rules and the report format: CLAUDE.md.
  

@@ -63,9 +63,42 @@ jobs:
       - name: Coverage
         run: forge coverage --ir-minimum --report summary --report lcov --no-match-coverage "^(test|script|dependencies)/"
 
-      # Inline-assembly lines are excluded: forge coverage does not record hits for Yul (see the script).
+      # forge coverage records no hits for Yul. Assembly lines are excluded ONLY for files in
+      # .github/coverage-assembly-allowlist.txt whose named behaviour tests exist; other assembly fails the gate.
       - name: Enforce threshold on src/
-        run: awk -v min=90 -f .github/scripts/coverage_gate.awk lcov.info
+        run: python3 .github/scripts/coverage_gate.py lcov.info --min 90
+
+  gas:
+    name: Gas snapshot
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Snapshot runs under the default profile (fixed seed) and skips fuzz/invariant tests, so numbers are
+    # deterministic. main must match .gas-snapshot exactly; other branches get a report against main's file.
+    env:
+      FOUNDRY_PROFILE: default
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      - name: Snapshot must match (main)
+        if: github.ref == 'refs/heads/main'
+        run: forge snapshot --no-match-test "^(testFuzz|invariant)" --check
+
+      # Exit 2 = a hook-callback test grew > 5%: needs owner approval (shown as a failed check).
+      - name: Gas diff vs committed snapshot (branches and PRs)
+        if: github.ref != 'refs/heads/main'
+        shell: bash # -eo pipefail, so the script's exit code survives `tee`
+        run: |
+          forge snapshot --no-match-test "^(testFuzz|invariant)" --snap /tmp/new.gas-snapshot
+          python3 .github/scripts/gas_diff.py .gas-snapshot /tmp/new.gas-snapshot --threshold 5 | tee -a "$GITHUB_STEP_SUMMARY"
 
   lint:
     name: forge lint (report-only)
