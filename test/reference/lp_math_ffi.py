@@ -16,6 +16,7 @@ Modes:
                                       through lp_math.py floats: checks LPMath's rounding direction.
   single_exact L P Pa Pb           -> floor of x, y, value, xMax; ceil of delta, |gamma|, |cashGamma| (Decimal, 80
                                       digits), all x 1e18: amounts must be <= them, Greeks >= them.
+  lvr_exact sigma L P               -> ceil(sigma^2 L sqrt(P) / 4 x 1e18) (Decimal, 80 digits): lvrRate must be >= it.
   raw_greeks_exact s sb liquidityRaw (in range)
                                    -> ceil of delta (amount0 from s to sb), |gamma|, |cashGamma| x 1e18, exact
                                       rationals (Fraction): Greeks must be >= them.
@@ -79,6 +80,14 @@ def single_exact(L: int, P: int, Pa: int, Pb: int) -> list:
         return [fl(x), fl(y), fl(x * p + y), fl(l * (1 / a.sqrt() - 1 / b.sqrt())), ce(x), ce(g), ce(cg)]
 
 
+def lvr_exact(sigma: int, L: int, P: int) -> int:
+    with localcontext() as ctx:
+        ctx.prec = 80
+        W = Decimal(10) ** 18
+        s, l, p = (Decimal(v) / W for v in (sigma, L, P))
+        return int((s * s * l * p.sqrt() / 4 * W).to_integral_value(rounding=ROUND_CEILING))
+
+
 def raw_greeks_exact(s: int, sb: int, lraw: int) -> list:
     q96 = 2**96
     amount0 = Fraction(lraw * q96 * (sb - s), s * sb)
@@ -114,6 +123,9 @@ def main(argv):
         out = [x, y, m.gamma(L, P, Pa, Pb), m.cash_gamma(L, P, Pa, Pb)]
     elif mode == "single_exact":
         sys.stdout.write(encode_ints(single_exact(*(int(x) for x in a))))
+        return
+    elif mode == "lvr_exact":
+        sys.stdout.write(encode_ints([lvr_exact(*(int(x) for x in a))]))
         return
     elif mode == "raw_greeks_exact":
         sys.stdout.write(encode_ints(raw_greeks_exact(*(int(x) for x in a))))

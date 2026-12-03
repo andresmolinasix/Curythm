@@ -108,4 +108,18 @@ contract LPMathRoundingTest is Test {
         assertApproxEqAbs(g, e[1], e[1] / 1e12 + 4, "gammaRaw close");
         assertApproxEqAbs(cg, e[2], 1, "cashGammaRaw exact up to the ceiling");
     }
+
+    /// @dev lvrRate is a cost: never below ⌈exact⌉, and close (1e-9 relative + 4 wei).
+    function testFuzz_rounding_lvrRateUp(uint256 sigma, uint256 l, uint256 p) public {
+        sigma = bound(sigma, 0.01e18, 3e18);
+        l = bound(l, 1e15, 1e30);
+        p = bound(p, 1e18, 1e24);
+        string[] memory args = new string[](3);
+        (args[0], args[1], args[2]) = (vm.toString(sigma), vm.toString(l), vm.toString(p));
+        uint256 exactCeil = _exact("lvr_exact", args)[0];
+        uint256 got = LPMath.lvrRate(sigma, l, p);
+        assertGe(got, exactCeil, "lvrRate rounds up");
+        // Each intermediate (σ², σ²·L) is rounded up by < 1 wei; small σ and L make that up to ~1e-11 relative.
+        assertApproxEqAbs(got, exactCeil, exactCeil / 1e9 + 4, "lvrRate close to exact");
+    }
 }
