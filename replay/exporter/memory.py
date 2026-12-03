@@ -4,8 +4,11 @@
 * ``arrow_peak_bytes``: highest ``pyarrow.total_allocated_bytes()`` seen at the sample points (every swap batch and
   every 4,096 bars). Arrow's own ``max_memory()`` is process-wide and cannot be reset.
 * ``rss_peak_bytes``: highest working set / RSS seen at the sample points during the day.
-* ``process_peak_rss_bytes``: the OS peak for the whole process so far (monotonic). With one day per process this is
-  the day's true peak.
+* ``process_peak_rss_bytes``: the process peak so far, ``max(OS peak, highest sampled RSS)``, so it is never below
+  ``rss_peak_bytes``. The OS peak is ``PeakWorkingSetSize`` on Windows, ``VmHWM`` from ``/proc/self/status`` on Linux
+  (``ru_maxrss`` as the fallback). On Linux the kernel updates the high-water mark lazily and counts pages
+  differently from ``/proc/self/statm``, so a sample can exceed the reported OS peak (seen on CI); taking the max
+  keeps the figure monotonic with the samples. With one day per process this is the day's peak.
 """
 
 from __future__ import annotations
@@ -47,17 +50,32 @@ def _rss() -> tuple[int, int]:
             return int(pmc.WorkingSetSize), int(pmc.PeakWorkingSetSize)
         return 0, 0
     try:
-        import resource
-
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        peak *= 1 if sys.platform == "darwin" else 1024
         cur = 0
         if os.path.exists("/proc/self/statm"):
             with open("/proc/self/statm") as f:
                 cur = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        peak = None
+        if os.path.exists("/proc/self/status"):
+            with open("/proc/self/status") as f:
+                peak = vm_hwm_bytes(f.read())
+        if peak is None:
+            import resource
+
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            peak *= 1 if sys.platform == "darwin" else 1024
         return cur, int(peak)
     except Exception:  # pragma: no cover - exotic platforms
         return 0, 0
+
+
+def vm_hwm_bytes(status_text: str) -> int | None:
+    """``VmHWM`` (peak resident set) from the text of ``/proc/self/status``, in bytes; None if absent."""
+    for line in status_text.splitlines():
+        if line.startswith("VmHWM:"):
+            parts = line.split()
+            unit = parts[2].lower() if len(parts) > 2 else "kb"
+            return int(parts[1]) * {"kb": 1024, "mb": 1024**2, "gb": 1024**3}.get(unit, 1024)
+    return None
 
 
 class DayMemory:
@@ -83,9 +101,11 @@ class DayMemory:
     def finish(self) -> dict:
         self.sample()
         py_peak = tracemalloc.get_traced_memory()[1] if self.trace_python and tracemalloc.is_tracing() else None
+        cur, os_peak = _rss()
+        self.rss_peak = max(self.rss_peak, cur)
         return {
             "arrow_peak_bytes": self.arrow_peak,
-            "process_peak_rss_bytes": _rss()[1],
+            "process_peak_rss_bytes": max(os_peak, self.rss_peak),
             "py_peak_bytes": py_peak,
             "rss_peak_bytes": self.rss_peak,
         }
