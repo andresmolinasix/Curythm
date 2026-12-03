@@ -358,6 +358,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      `SafeCall__InsufficientGas` only when the swap itself carries too little gas (T22).
     function _beforeSwap(address, PoolKey calldata, SwapParams calldata params, bytes calldata)
         internal
+        virtual
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
@@ -386,6 +387,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      `SafeCall__InsufficientGas` when the swap carries too little gas to forward the riskGas cap (T22).
     function _afterSwap(address, PoolKey calldata, SwapParams calldata params, BalanceDelta delta, bytes calldata)
         internal
+        virtual
         override
         returns (bytes4, int128)
     {
