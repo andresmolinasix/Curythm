@@ -68,7 +68,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 ### T0.3 Test harness
 - **Depends on:** T0.2
 - **Deliverables:** `test/utils/Fixtures.sol`: deploy PoolManager, routers (swap / modifyLiquidity test routers), USDC mock (6 dec), native ETH handling, hook address mining (HookMiner / CREATE2 with flag bits), pool init with dynamic-fee flag and tickSpacing 60; helpers for oracle state, time warping, labelled actors.
-- **Acceptance:** a smoke test deploys a no-op hook with the v1 permission flags, initializes the pool and performs a swap with a fee override.
+- **Acceptance:** a smoke test deploys a no-op hook with the v1 permission flags, initializes the pool and performs a swap with a fee override. **Status: done.**
 - **Prompt:**
   > Build test/utils/Fixtures.sol for Uniswap v4 tests: deploy PoolManager and test routers, a 6-decimal USDC mock, native ETH as currency0, mine a hook address with the v1 flags (beforeInitialize, afterInitialize, beforeAddLiquidity, beforeRemoveLiquidity, beforeSwap, afterSwap), initialize an ETH/USDC pool with the dynamic-fee flag and tickSpacing 60, and add helpers for oracle mocks, time warping and actors. Add a smoke test that swaps through a no-op hook returning an override fee.
  
