@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Vm} from "forge-std/Vm.sol";
+
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -13,30 +15,15 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedHook} from "../../src/CuratedHook.sol";
 import {FEE_REASON_ORACLE_FAILED, FEE_REASON_SURCHARGED, HookConfig, WAD} from "../../src/interfaces/CuratedTypes.sol";
+import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
 
 import {FailureModes} from "../mocks/FailureModes.sol";
 import {MockPriceOracle} from "../mocks/MockPriceOracle.sol";
+import {CuratedHookHarness} from "../utils/CuratedHookHarness.sol";
 import {BeforeSwapTestBase} from "./CuratedHook.beforeSwap.t.sol";
-
-/// @dev Test-only CuratedHook that exposes the transient pricing of the current swap (what afterSwap reads, D4).
-contract CuratedHookHarness is CuratedHook {
-    constructor(
-        IPoolManager pm,
-        address admin,
-        Currency usdc_,
-        IPriceOracle oracle_,
-        IToxicityTrigger trigger_,
-        IRiskEngine riskEngine_,
-        HookConfig memory config_
-    ) CuratedHook(pm, admin, usdc_, oracle_, trigger_, riskEngine_, config_) {}
-
-    function swapPricing() external view returns (Pricing memory) {
-        return _swapPricing();
-    }
-}
 
 /// @dev Runs several swaps inside ONE unlock (one transaction) and records the hook's transient pricing right after
 ///      each swap returns, i.e. exactly what that swap's afterSwap saw (nothing writes it between afterSwap and the
@@ -195,5 +182,45 @@ contract CuratedHookTransientTest is BeforeSwapTestBase {
                 assertEq(p.fee, 3000);
             }
         }
+    }
+
+    /// @notice D4: in one transaction, a surcharged swap then an opposite swap with a failed oracle read. Each swap's
+    ///         SwapClassified (and its RiskEngine record) carries its own pricing; the second shows the fallback
+    ///         values (base fee, 1x, not flagged, oracleAge type(uint256).max), never the first swap's.
+    function test_afterSwap_twoSwapsOneTx_eachClassifiedWithItsOwnPricing() public {
+        MultiSwapper.Step[] memory steps = new MultiSwapper.Step[](2);
+        steps[0] = MultiSwapper.Step(true, -0.5 ether, FailureModes.Mode.Normal);
+        steps[1] = MultiSwapper.Step(false, -1500e6, FailureModes.Mode.Revert);
+        vm.recordLogs();
+        swapper.run(key, steps);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 n;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(curatedHook) || logs[i].topics[0] != ICuratedHook.SwapClassified.selector) {
+                continue;
+            }
+            (bool zeroForOne,,, uint24 fee, uint256 m, bool flagged, uint256 age, uint8 reason) =
+                abi.decode(logs[i].data, (bool, int128, int128, uint24, uint256, bool, uint256, uint8));
+            if (n == 0) {
+                assertTrue(zeroForOne);
+                assertEq(fee, 6000);
+                assertEq(m, 2e18);
+                assertTrue(flagged);
+                assertEq(age, 0);
+                assertEq(reason, FEE_REASON_SURCHARGED);
+            } else {
+                assertFalse(zeroForOne);
+                assertEq(fee, 3000, "not the first swap's fee");
+                assertEq(m, WAD);
+                assertFalse(flagged, "not the first swap's flag");
+                assertEq(age, type(uint256).max, "failed read");
+                assertEq(reason, FEE_REASON_ORACLE_FAILED);
+            }
+            ++n;
+        }
+        assertEq(n, 2, "one SwapClassified per swap");
+        assertEq(mockRisk.lastRecord().oraclePrice, 0, "second record: no oracle price");
+        assertFalse(mockRisk.lastRecord().flagged);
     }
 }

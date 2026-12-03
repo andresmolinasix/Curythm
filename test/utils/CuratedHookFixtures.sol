@@ -37,8 +37,9 @@ abstract contract CuratedHookFixtures is Fixtures {
 
     /// @notice Default HookConfig for tests against the MOCKS: base 3000 pips, fees clamped to [2400, 6000]
     ///         (0.8x–2x), k = 2.0, oracle alert 330 s < hard max 360 s, pool-vs-oracle alert at 10 bps.
-    ///         Gas caps are generous (50k / 50k / 150k): the mocks keep unpacked state (MockPriceOracle.read touches
-    ///         7 cold slots ≈ 15k), unlike the real A1/B1/C2 contracts the budget caps (12k / 11k / 73k, D5) are sized
+    ///         Gas caps are generous (50k / 50k / 500k): the mocks keep unpacked state (MockPriceOracle.read touches
+    ///         7 cold slots ≈ 15k; MockRiskEngine.recordSwap stores the whole SwapRecord, zero → non-zero on the first
+    ///         swap), unlike the real A1/B1/C2 contracts the budget caps (12k / 11k / 73k, D5) are sized
     ///         for. Tests with the real contracts set `budgetHookConfig()`.
     function defaultHookConfig() internal pure virtual returns (HookConfig memory) {
         return HookConfig({
@@ -50,7 +51,7 @@ abstract contract CuratedHookFixtures is Fixtures {
             maxOracleAge: 360,
             oracleGas: 50_000,
             triggerGas: 50_000,
-            riskGas: 150_000,
+            riskGas: 500_000,
             maxPoolOracleDeviationBps: 10
         });
     }
