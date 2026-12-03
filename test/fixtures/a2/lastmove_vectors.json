@@ -1,0 +1,743 @@
+{
+  "spec": "design/lastmove_spec.md",
+  "generator": "test/reference/gen_lastmove_vectors.py",
+  "moveBps": 5,
+  "t0": 1800000000,
+  "count": 15,
+  "vectors": [
+    {
+      "name": "no_move",
+      "description": "flat and sub-threshold moves: the record stays empty",
+      "barCount": 6,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3000.00",
+          "returnBps": 0.0,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "3001.00",
+          "returnBps": 3.332778,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "3000.00",
+          "returnBps": -3.332778,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000004,
+          "close": "2999.00",
+          "returnBps": -3.333889,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000005,
+          "close": "3000.40",
+          "returnBps": 4.667133,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "first_bar",
+      "description": "a single bar has no return: empty record",
+      "barCount": 1,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_up_1000.00",
+      "description": "from 1000.00: 1000.50 is the last tick at or below +5 bps (no move); 1000.51 is the first tick above (move +1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "1000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "1000.50",
+          "returnBps": 4.99875,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "1000.00",
+          "returnBps": -4.99875,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "1000.51",
+          "returnBps": 5.0987,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": 1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_down_1000.00",
+      "description": "from 1000.00: 999.51 is the last tick at or above -5 bps (no move); 999.50 is the first tick below (move -1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "1000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "999.51",
+          "returnBps": -4.901201,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "1000.00",
+          "returnBps": 4.901201,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "999.50",
+          "returnBps": -5.00125,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": -1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_up_3000.00",
+      "description": "from 3000.00: 3001.50 is the last tick at or below +5 bps (no move); 3001.51 is the first tick above (move +1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3001.50",
+          "returnBps": 4.99875,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "3000.00",
+          "returnBps": -4.99875,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "3001.51",
+          "returnBps": 5.032067,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": 1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_down_3000.00",
+      "description": "from 3000.00: 2998.51 is the last tick at or above -5 bps (no move); 2998.50 is the first tick below (move -1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "2998.51",
+          "returnBps": -4.9679,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "3000.00",
+          "returnBps": 4.9679,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "2998.50",
+          "returnBps": -5.00125,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": -1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_up_9999.99",
+      "description": "from 9999.99: 10004.99 is the last tick at or below +5 bps (no move); 10005.00 is the first tick above (move +1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "9999.99",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "10004.99",
+          "returnBps": 4.998755,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "9999.99",
+          "returnBps": -4.998755,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "10005.00",
+          "returnBps": 5.00875,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": 1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "threshold_down_9999.99",
+      "description": "from 9999.99: 9995.00 is the last tick at or above -5 bps (no move); 9994.99 is the first tick below (move -1, size 6)",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "9999.99",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "9995.00",
+          "returnBps": -4.99125,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "9999.99",
+          "returnBps": 4.99125,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "9994.99",
+          "returnBps": -5.001255,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": -1,
+            "sizeBps": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "ceil_sizes",
+      "description": "sizes round up: 9.995 bps -> 10, 10.018 -> 11, 49.875 -> 50, 50.221 -> 51",
+      "barCount": 5,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3003.00",
+          "returnBps": 9.995003,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 10
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "3006.01",
+          "returnBps": 10.01829,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000002,
+            "direction": 1,
+            "sizeBps": 11
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "3021.04",
+          "returnBps": 49.87525,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": 1,
+            "sizeBps": 50
+          }
+        },
+        {
+          "ts": 1800000004,
+          "close": "3036.25",
+          "returnBps": 50.220584,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000004,
+            "direction": 1,
+            "sizeBps": 51
+          }
+        }
+      ]
+    },
+    {
+      "name": "latest_wins",
+      "description": "a later -6.02 bps move (size 7) overwrites an earlier +29.99 bps move (size 30); sub-threshold bars keep the record",
+      "barCount": 5,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3009.01",
+          "returnBps": 29.988323,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 30
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "3009.01",
+          "returnBps": 0.0,
+          "move": false,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 30
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "3007.20",
+          "returnBps": -6.017077,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": -1,
+            "sizeBps": 7
+          }
+        },
+        {
+          "ts": 1800000004,
+          "close": "3007.00",
+          "returnBps": -0.665093,
+          "move": false,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": -1,
+            "sizeBps": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "direction_flips",
+      "description": "up, down, up: direction follows the latest move",
+      "barCount": 4,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3002.00",
+          "returnBps": 6.664445,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 7
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "2999.00",
+          "returnBps": -9.998334,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000002,
+            "direction": -1,
+            "sizeBps": 10
+          }
+        },
+        {
+          "ts": 1800000003,
+          "close": "3002.00",
+          "returnBps": 9.998334,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000003,
+            "direction": 1,
+            "sizeBps": 10
+          }
+        }
+      ]
+    },
+    {
+      "name": "crash",
+      "description": "-2% then -1% seconds (-202.03 bps -> 203, -100.50 bps -> 101)",
+      "barCount": 3,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "2940.00",
+          "returnBps": -202.027073,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": -1,
+            "sizeBps": 203
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "2910.60",
+          "returnBps": -100.503359,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000002,
+            "direction": -1,
+            "sizeBps": 101
+          }
+        }
+      ]
+    },
+    {
+      "name": "gap_move",
+      "description": "3 missing seconds: the return across the gap (+6.66 bps) is a move at the bar after the gap (gap rule (a))",
+      "barCount": 3,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3000.50",
+          "returnBps": 1.666528,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000005,
+          "close": "3002.50",
+          "returnBps": 6.663335,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000005,
+            "direction": 1,
+            "sizeBps": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "gap_no_move",
+      "description": "a 10 s gap with a sub-threshold return across it: no move, record kept",
+      "barCount": 3,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "3000.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "3003.00",
+          "returnBps": 9.995003,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 10
+          }
+        },
+        {
+          "ts": 1800000012,
+          "close": "3004.00",
+          "returnBps": 3.329449,
+          "move": false,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 10
+          }
+        }
+      ]
+    },
+    {
+      "name": "clamp",
+      "description": "a > 655% one-second return clamps sizeBps to 65535 with the true direction (spec section 5)",
+      "barCount": 3,
+      "bars": [
+        {
+          "ts": 1800000000,
+          "close": "1.00",
+          "returnBps": null,
+          "move": false,
+          "lastMove": {
+            "timestamp": 0,
+            "direction": 0,
+            "sizeBps": 0
+          }
+        },
+        {
+          "ts": 1800000001,
+          "close": "1000.00",
+          "returnBps": 69077.55279,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000001,
+            "direction": 1,
+            "sizeBps": 65535,
+            "clampedFrom": 69078
+          }
+        },
+        {
+          "ts": 1800000002,
+          "close": "1.00",
+          "returnBps": -69077.55279,
+          "move": true,
+          "lastMove": {
+            "timestamp": 1800000002,
+            "direction": -1,
+            "sizeBps": 65535,
+            "clampedFrom": 69078
+          }
+        }
+      ]
+    }
+  ]
+}
