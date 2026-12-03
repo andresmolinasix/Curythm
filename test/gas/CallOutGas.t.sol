@@ -211,7 +211,7 @@ contract GasBudgetTest is Test {
     function test_gas_budget_marginFormula() public pure {
         // Provisional caps of ARCHITECTURE v1.4 (30k/30k/150k) needed ≈ 243k; the new budget needs < 120k.
         assertGt(GasBudget.integratorMargin(30_000, 30_000, 150_000), 240_000);
-        assertLt(GasBudget.integratorMargin(12_000, 8_000, 76_000), 120_000);
+        assertLt(GasBudget.integratorMargin(12_000, 11_000, 73_000), 120_000);
     }
 
     function _coldOverhead() internal returns (uint256) {

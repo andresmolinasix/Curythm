@@ -17,9 +17,10 @@ library GasBudget {
     uint256 internal constant MAX_RECORD_SWAP = 40_000;
 
     /// @notice Per-callee in-cap budgets (gas used inside the callee). Sum = 48k → caps 96k → margin ≈ 119.9k.
+    ///         6k / 5.5k / 36.5k since 2026-12-03 (owner: 1.5k moved from RiskEngine to the CompositeTrigger).
     uint256 internal constant ORACLE_READ_BUDGET = 6_000;
-    uint256 internal constant TRIGGER_BUDGET = 4_000;
-    uint256 internal constant RECORD_SWAP_BUDGET = 38_000;
+    uint256 internal constant TRIGGER_BUDGET = 5_500;
+    uint256 internal constant RECORD_SWAP_BUDGET = 36_500;
 
     uint256 internal constant CAP_FACTOR = 2;
     /// @notice Call frames from the router down to the hook in the v4 unlock pattern:

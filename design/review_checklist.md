@@ -47,8 +47,8 @@ Governance
 | Item | Measured | Cap |
 |---|---|---|
 | Oracle `read()` | ≤ 6k | 12k |
-| Trigger `multiplier()` | ≤ 4k | 8k |
-| RiskEngine `recordSwap` | ≤ 38k (≤ 40k from caller) | 76k |
+| Trigger `multiplier()` | ≤ 5.5k | 11k |
+| RiskEngine `recordSwap` | ≤ 36.5k (≤ 40k from caller) | 73k |
 | Total spent per swap (incl. SafeCall ~10.6k) | ≤ 60k | — |
 | Required integrator margin | ≤ 120k | — |
 
