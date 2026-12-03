@@ -25,8 +25,6 @@ evm_version = "osaka"
 fs_permissions = [{ access = "read", path = "./out" }, { access = "read", path = "./test/fixtures" }]
 gas_limit = "300000000"
 allow_internal_expect_revert = true
-# The ffi differential tests (C1) run only in the `diff` profile.
-no_match_path = "test/differential/**"
 
 [profile.default.fuzz]
 runs = 1000
@@ -82,11 +80,11 @@ gas_limit = "18446744073709551615"
 match_path = "test/replay/**"
 
 # Differential fuzz against the Python references in test/reference/ through ffi (C1). CI runs it.
+# Tests live in the top-level diff/ folder, which only this profile compiles (no exclusion globs elsewhere).
 # Each fuzz run starts a Python process, so runs are fewer than default. Interpreter: $PYTHON (default python3).
 [profile.diff]
+test = "diff"
 ffi = true
-match_path = "test/differential/**"
-no_match_path = "test/differential/.none"  # matches nothing: overrides the default profile's exclusion (an empty glob would exclude everything)
 
 [profile.diff.fuzz]
 runs = 512

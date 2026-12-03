@@ -44,11 +44,12 @@ jobs:
         run: forge test -vvv
 
   differential:
-    name: Differential fuzz vs Python references (ffi)
+    name: Differential
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # test/differential/ runs only in the `diff` profile (ffi on); other profiles exclude it.
+    # Fuzz vs the Python references in test/reference/ through ffi. diff/ is compiled only by the `diff` profile,
+    # so this job also checks its formatting.
     env:
       FOUNDRY_PROFILE: diff
       PYTHON: python3
@@ -65,6 +66,9 @@ jobs:
 
       - name: Python version
         run: python3 --version
+
+      - name: Check formatting (diff/)
+        run: forge fmt --check diff
 
       - name: Differential tests
         run: forge test -vvv

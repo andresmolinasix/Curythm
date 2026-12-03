@@ -5,11 +5,11 @@ import {Test} from "forge-std/Test.sol";
 
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
-import {LPMath} from "../../src/libraries/LPMath.sol";
+import {LPMath} from "../src/libraries/LPMath.sol";
 
 /// @notice C1 differential fuzz: LPMath vs test/reference/lp_math.py through `vm.ffi`.
-/// @dev Runs only in the `diff` profile (ffi on): `FOUNDRY_PROFILE=diff forge test`. Other profiles exclude
-///      test/differential/. The interpreter comes from $PYTHON (default `python3`).
+/// @dev Lives in diff/, the test folder of the `diff` profile (ffi on): `FOUNDRY_PROFILE=diff forge test`. Other
+///      profiles never compile it. The interpreter comes from $PYTHON (default `python3`).
 ///      Tolerance: |solidity − python| ≤ scale · 1e-9 + a few wei, where `scale` is the magnitude the value is a
 ///      difference of (e.g. L/√Pa for ETH amounts), because the float reference loses relative precision when
 ///      1/√P − 1/√Pb cancels near a bound. Prices are multiples of 1e9 wei so that distinct prices stay distinct and
