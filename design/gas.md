@@ -14,14 +14,14 @@ Sources:
 
 | Item | Gas | Budget / note |
 |---|---:|---|
-| `read()` in-cap, cold (inside the hook's `staticcall`) | **5,386** | ≤ 6,000 (`GasBudget.ORACLE_READ_BUDGET`); recommended `oracleGas` cap = 2 × 5,386 ≈ **10.8k** (≤ the 12k cap in ARCHITECTURE §12) |
+| `read()` in-cap, cold (inside the hook's `staticcall`) | **5,386** | ≤ 6,000 (`GasBudget.ORACLE_READ_BUDGET`). **Recommendation for the owner:** `oracleGas` cap = 2 × 5,386 ≈ 10.8k. The 12k cap in ARCHITECTURE §12 stands until the owner decides; no code or parameter changes here |
 | `read()` caller-side, cold (SafeCall + encode + cold account) | 8,769 | measured by `CallOutMeter` |
 | `read()` from a contract, cold → warm in the same transaction | 8,657 → 2,161 | warm only when the same transaction touched the oracle earlier (update-then-swap bundle, multi-swap router) |
 | `update()` 2-of-3 (G1 model), steady state, real receipt | **57,642** | 21k intrinsic + calldata + execution |
 | `update()` first ever, 2-of-3 | 90,855 | zero → non-zero stores (+33k) |
 | Each extra signature | ≈ +7,430 | ecrecover 3,000 + cold role slot 2,100 + 160 B calldata + loop |
 | L1 data fee, 2-of-3 push (estimate) | 2.01e-8 ETH | ≈ 5% of the push cost at p50 |
-| Cost per day, quorum 2, signal + 300 s heartbeat | **$1.08 / $3.44** (high day), **$0.25 / $0.80** (median day) | p50 / p90 priority fee, G1 snapshot (§5) |
+| Cost per day, quorum 2, final push rule (signal + deviation 10 bps + heartbeat 300 s) | **$1.51 / $4.84** (high day, 2,419 pushes), **$0.45 / $1.45** (median day, 725 pushes) | p50 / p90 priority fee, G1 snapshot; L1 included, shown separately in §5 |
 
 ## 2. `update()` by push type (osaka, real receipts)
 
@@ -114,20 +114,37 @@ l1Fee         = estimatedSize × (16 × baseFeeScalar × l1BaseFee + blobBaseFee
 | 4 | 72,490 | 4.49e-7 / 1.49e-6 | 2.99e-8 | 6,077 | $0.00080 / $0.00253 | 6.2% |
 | 5 | 79,938 | 4.96e-7 / 1.65e-6 | 3.50e-8 | 7,108 | $0.00088 / $0.00279 | 6.6% |
 
-**Per day**, push rule signal + 300 s heartbeat (G1 counts: 1,715 pushes on the high day 2026-11-21, 397 on the median
-day 2026-09-22; deviation pushes are not counted yet, G1 re-measures them):
+**Per day**, the owner's final push rule: signal + deviation 10 bps + heartbeat 300 s. G1's final counts (lane G commit
+87dffd5, `keepers/README.md`, "Push rule: final"):
 
-| Quorum | Gas / day, high | Gas / day, median | USD / day, high (p50 / p90) | USD / day, median (p50 / p90) |
-|---|---:|---:|---:|---:|
-| 1 | 86.1M | 19.9M | $0.93 / $2.99 | $0.21 / $0.69 |
-| 2 | 98.9M | 22.9M | $1.08 / $3.44 | $0.25 / $0.80 |
-| 3 | 111.6M | 25.8M | $1.22 / $3.89 | $0.28 / $0.90 |
+| Day | Pushes | Signal | Deviation | Heartbeat | First |
+|---|---:|---:|---:|---:|---:|
+| 2026-11-21 (high vol) | 2,419 | 1,551 | 797 | 70 | 1 |
+| 2026-09-22 (median vol) | 725 | 174 | 460 | 90 | 1 |
 
-For comparison with G1 (quorum 2, G1's own L1 figure of 4.71e-8 ETH per push from block 65,640,449): $1.15 / $3.52
-(high) and $0.27 / $0.81 (median), against G1's $1.20 / $3.69 and $0.28 / $0.85. The L1 fee moves with Ethereum
-fees and with the input: G1's figure is 2.3× this estimate, partly because the L1 base fee moved between the two
-snapshots (about 3.7 h apart) and partly because G1 passed a signed transaction (a signed 2-of-3 push gives 2.44e-8
-ETH at block 65,706,700, against 2.01e-8 unsigned). It stays a small share (≈ 5–11%) of the cost either way.
+Gas per day = Σ count × the receipt gas of that push type for the quorum's set (§2: signal / deviation / heartbeat /
+first = 50,131 / 50,218 / 47,418 / 83,431 at 1-of-1; 57,555 / 57,642 / 54,854 / 90,855 at 2-of-3; 64,991 / 65,066 /
+62,266 / 98,255 at 3-of-5). The L1 data fee is per push (§5 per-N estimate × pushes), kept separate:
+
+| Quorum | Day | Gas / day | L2 USD / day (p50 / p90) | L1 data fee / day (estimate) | Total USD / day (p50 / p90) |
+|---|---|---:|---:|---:|---:|
+| 1 | high | 121.2M | $1.25 / $4.15 | 3.49e-5 ETH ($0.06) | $1.31 / $4.21 |
+| 1 | median | 36.2M | $0.37 / $1.24 | 1.05e-5 ETH ($0.02) | $0.39 / $1.26 |
+| 2 | high | 139.1M | $1.43 / $4.76 | 4.86e-5 ETH ($0.08) | **$1.51 / $4.84** |
+| 2 | median | 41.6M | $0.43 / $1.42 | 1.46e-5 ETH ($0.02) | **$0.45 / $1.45** |
+| 3 | high | 157.1M | $1.62 / $5.38 | 6.02e-5 ETH ($0.10) | $1.72 / $5.48 |
+| 3 | median | 46.9M | $0.48 / $1.61 | 1.81e-5 ETH ($0.03) | $0.51 / $1.64 |
+
+- The heartbeat receipt is the unchanged-price case (only slot 0 is rewritten). A heartbeat whose price moved by
+  < 10 bps writes both slots and costs as a deviation push. Counting every heartbeat that way adds at most 0.25M gas
+  per day (≤ 0.6%), below the precision of these tables.
+- G1's provisional figures for the same rule, with its model's 60,409 gas and its L1 figure of 4.71e-8 ETH per push
+  (block 65,640,449), are $1.70 / $5.20 (high) and $0.51 / $1.56 (median). The real oracle is 11–12% cheaper: 4–5%
+  from execution gas and the rest from the lower L1 estimate.
+- The L1 fee moves with Ethereum fees and with the input. G1's figure is 2.3× this estimate, partly because the L1 base
+  fee moved between the two snapshots (about 3.7 h apart) and partly because G1 passed a signed transaction: a signed
+  2-of-3 push gives 2.44e-8 ETH at block 65,706,700, against 2.01e-8 unsigned. Either way it stays a small share
+  (≈ 5–11%) of the cost.
 
 ## 6. Reproduce
 
