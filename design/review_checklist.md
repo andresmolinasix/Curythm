@@ -25,7 +25,7 @@ Signal and oracle
 - [ ] Direction +1 = ETH up in USD terms. An up-move surcharges ETH buys (`zeroForOne == false`); token0 = ETH.
 - [ ] Reference price = ETHUSDT ÷ smoothed USDCUSDT (Binance only, proposal 001).
 - [ ] The keeper and the replay share one code path for the signal and the reference price.
-- [ ] Oracle: push only when the signal fires, plus a 5–10 min heartbeat. Timestamps strictly increasing. Reject timestamps more than ~1 s ahead of `block.timestamp`. State packed in ≤ 2 slots.
+- [ ] Oracle: push when the signal fires, on a > 10 bps price deviation (price only, lastMove unchanged), plus a 5–10 min heartbeat (300 s). Price and NAV staleness 360 s; the trigger judges lastMove by its own age vs W. maxChangeBps 150 with a recovery path. Timestamps strictly increasing. Reject timestamps more than ~1 s ahead of `block.timestamp`. State packed in ≤ 2 slots.
 - [ ] Keeper permissions are role-based (an authorized-keeper role), never tied to one address in code.
 
 Swap path
@@ -35,7 +35,8 @@ Swap path
 
 Maths
 - [ ] Amounts, values and `liquidityFromValue` round down (in favour of the vault).
-- [ ] Risk outputs (Δ, Γ, cash gamma) round toward the larger magnitude (overstate risk).
+- [ ] Risk outputs (Δ, Γ, cash gamma, strip bucket weights) round toward the larger magnitude (overstate risk). Metrics (lvrRate, sigmaFee) floor.
+- [ ] Deposits and withdrawals carry the haircut h = deviation band (ARCHITECTURE §9).
 - [ ] LPMath reuses v4-core `TickMath` / `SqrtPriceMath` / `FullMath` where they cover the need. Library functions are `internal`.
 
 Governance

@@ -1,6 +1,8 @@
-# Curated Liquidity Hook — Architecture v1.4 (evidence-based)
+# Curated Liquidity Hook — Architecture v1.5 (evidence-based)
  
 > Proposed architecture for the Curated Route v1 (`research/curated_route_v1.md`). Every component is justified by a measured finding; every open question is a parameter or a pluggable module, never hard-coded. Status: **draft, pending the gates in §13**.
+>
+> **v1.5 changes (oracle push rule, owner decisions 2026-12-03; design note `design/changes/G1-oracle-typed-data.md`):** the oracle is pushed on a signal (> 5 bps 1 s ETHUSDT move), on a price deviation (> 10 bps from the last push, price only) and on a 300 s heartbeat, not every second (§6). The trigger reads `lastMove` whenever its age ≤ W; price staleness and NAV staleness are 360 s (§5, §9). EIP-712 typed data with narrow types; `sizeBps` = ceil; A2's on-chain move-consistency check dropped (§6). `maxChangeBps` = 150 with a defined recovery path (§6). Deposits and withdrawals carry a haircut equal to the deviation band (§9). Trigger `moveBps` bounded to [1, 50] (§12). Interfaces unchanged (values only).
 >
 > **v1.4 changes (interface freeze, T0.2):** no on-chain Reserve in v1: hedge margin is vault capital on the venue, counted as hedge equity, moved by the hedge keeper; first-loss reserve deferred (§2, §10). Kill switches become four independent guardian flags (§11). The oracle also publishes `sqrtPriceX96` (pool orientation), validated against the price on each update; `read()` returns 192 bytes (§5, §6). Every hook call-out uses one `SafeCall` library: exact-length, bounded-copy, full-cap-or-revert (§5). Withdrawal queue gets a configurable maximum processing time (§9). Interfaces frozen at tag `v1-frozen`; rule-to-interface map in `design/interface_map.md`.
 >
@@ -24,7 +26,7 @@
 | Regime pull removes losses but never creates profit; not selected when the surcharge works (Step 6) | Pull = **fallback mode** only |
 | Range width changes the size of results, not their sign (README §5.3) | Fixed range width in v1 |
 | Mode B perp hedge removes 98% of daily variance (Step 6) | **One Market-neutral vault** (the route's designed product); options out of v1 |
-| Oracle 1 s late: small cost; 2 s late: ~¼ of the edge (Step 6) | **Oracle freshness ≤ 1 s**; stale → base fee |
+| Oracle 1 s late: small cost; 2 s late: ~¼ of the edge (Step 6) | **The move signal must land within the second** (pushed on the signal itself); the trigger uses `lastMove` for W s; the price is refreshed on deviation and heartbeat (§6) |
 | Recapture ρ assumed, low confidence | Event hook point only; module in v2 |
 | A hook can't move other LPs' positions (README §7.6) | **All liquidity owned by the strategy**; add/remove gated |
  
@@ -119,7 +121,8 @@
 (ok, data) = SafeCall.staticcallExact(oracle, ORACLE_GAS, read, 192)  // reverts only if the swap's own gas < cap·64/63
 if (!ok) → return baseFee                                         // no code / revert / out of gas / wrong length
 o = decode(data)                                                  // price, sqrtPriceX96, ts, lastMove{ts, direction, sizeBps}
-if (block.timestamp − o.ts > maxOracleAge) → return baseFee       // stale
+if (block.timestamp − o.ts > maxOracleAge) → return baseFee       // price stale: 360 s (heartbeat + slack), §6
+// the trigger judges the move by its own age (lastMove.timestamp within W), not by the price's age
 (ok, data) = SafeCall.staticcallExact(trigger, TRIGGER_GAS, multiplier(zeroForOne, amountSpecified, poolSqrtPrice, o), 32)
 if (!ok) → return baseFee
 fee = clamp(baseFee × decode(data), minFee, maxFee)
@@ -150,14 +153,17 @@ Triggers are swappable by governance without redeploying the pool. The StrategyM
 | Requirement | Why |
 |---|---|
 | Price = Binance ETHUSDT ÷ smoothed USDCUSDT (proposal 001) | Unbiased USDC reference |
-| Last-move record: timestamp, sign, size of the latest > 5 bps 1 s move | `TimeWindowTrigger` |
-| Freshness ≤ 1 s against `block.timestamp` (whole seconds); stale → base fee | 2 s late costs ~¼ of the edge. Base runs 0.2 s blocks since 2026-11-05 and Unichain 1 s blocks, but timestamps are whole seconds, so in practice the update must land in the same second (ideally the same block, before the swap) |
-| Pushed every second by N-of-M signed updaters | A pull oracle fails: arbitrageurs won't post the price that surcharges them |
+| Last-move record: timestamp, sign, size of the latest > 5 bps 1 s move. Move = **ETHUSDT** 1 s log return r (not the reference price); `direction` = sign(r), +1 = ETH up in USD; `sizeBps` = **ceil**(\|r\| in bps), so `sizeBps > m` ⇔ \|r\| > m bps for whole-number m; `timestamp` = bar-close second | `TimeWindowTrigger` |
+| **Signal freshness:** a new move is pushed in the same second it happens; the trigger then uses `lastMove` while its age ≤ W, whatever the price's age. **Price staleness:** `maxOracleAge` = 360 s (300 s heartbeat + 60 s slack); older → base fee | 2 s late costs ~¼ of the edge, so the *signal* must be immediate (same second, ideally the same block before the swap; Base runs 0.2 s blocks, timestamps are whole seconds). The price itself only needs to stay within the deviation band |
+| Pushed by N-of-M signed updaters on three events: **signal** (new > 5 bps move), **deviation** (\|p − last pushed\| > 10 bps; updates price and `sqrtPriceX96`, carries `lastMove` unchanged), **heartbeat** (300 s; owner range 5–10 min). Not every second | A pull oracle fails: arbitrageurs won't post the price that surcharges them. Signal-only pushes keep cost low (G1: ~$1.20/day on the high-volatility fixture day, $0.28 median, before deviation pushes) |
+| EIP-712 typed data with narrow types: `PriceUpdate(uint128 price,uint160 sqrtPriceX96,uint40 timestamp,LastMove lastMove)LastMove(uint40 timestamp,int8 direction,uint16 sizeBps)`, domain `CuratedPriceOracle` / `1`; values range-checked before hashing; signatures sorted by signer; replay protection = strictly increasing timestamp. `read()` stays 192 bytes, full-width | Signers commit to exactly what the 2-slot packed storage holds (A1 gas budget) |
+| Timestamps strictly increasing; reject timestamps more than ~1 s ahead of `block.timestamp` | Replay and future-dating protection |
+| Move consistency is checked **off-chain** (G1 replay vs research; G4 monitor recomputes `lastMove` and alerts). No on-chain sign/size check against consecutive prices | The move is on ETHUSDT while the stored price is ETHUSDT ÷ U, and pushes are not 1 s apart |
 | Updates ordered before swaps where possible (priority fees, several updaters, sub-block streams) | **Race risk**: a swap ordered before the update escapes the surcharge |
-| Per-update bounds; sanity check vs pool price | Bad-feed / manipulation protection |
+| Per-update bound `maxChangeBps` = 150 vs the last stored price (max observed between pushes 61.8 bps before deviation pushes; re-checked in I3). **Must not freeze the oracle after a real crash:** recovery path defined in A1 (candidates: the bound scales with time since the last update, or an update signed by all M signers bypasses it). Sanity check vs pool price | Bad-feed / manipulation protection without a liveness trap |
 | Also publishes `sqrtPriceX96` in pool orientation (token0 = ETH, token1 = USDC, raw units); the oracle rejects updates where it disagrees with `price` by > 1 bp | The hook and the strategy compare with the pool without converting on every swap |
  
-Operating cost (≈ 86,400 updates/day) to be measured on the target chain.
+Operating cost on the target chain: G1 measured signal + heartbeat pushes; A3 measures `update` gas; the deviation-push count is re-measured by G1.
  
 ---
  
@@ -197,7 +203,7 @@ The position must stay where trades happen. A band that the price has left earns
 |---|---|
 | Standard | **ERC-4626 only** (OpenZeppelin implementation), asset = USDC |
 | Share class | **One: Market-neutral** (LP position + perp hedge). The Yield class is the same contract without the hedge (v1.1+) |
-| NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) + margin in transit to/from the venue − accrued costs. Deposits/withdrawals rejected if pool vs oracle deviation > bound |
+| NAV | LP position + idle tokens valued at the **oracle price** (not the pool price) + hedge equity (keeper-reported, bounded) + margin in transit to/from the venue − accrued costs. Deposits/withdrawals rejected if the oracle is older than 360 s (heartbeat + slack) or pool vs oracle deviation > bound (set in E1). **Haircut** h = the oracle deviation band (10 bps): deposits are priced at NAV·(1 + h), withdrawals and queued redemptions at NAV·(1 − h); the difference stays in the vault, so a stale-within-band price can't be arbitraged |
 | Deposits | **USDC only**, synchronous (`deposit`/`mint`). Capital is added to the position at the next re-centre or in batches; the strategy builds the ETH side itself (external swap, slippage-bounded) |
 | USDC buffer | A target share of NAV kept idle in USDC (default 15%, range 10–20%) to pay withdrawals instantly |
 | Withdrawals | **Instant** (`withdraw`/`redeem`) while the buffer covers them; `maxWithdraw`/`maxRedeem` report only what the buffer can pay now (ERC-4626 compliance). Otherwise a **simple queue**: `requestRedeem(shares)` locks shares; the keeper reduces the hedge and the position, then calls `processQueue()`; users `claim()` USDC. FIFO; no cancellation in v1. Shares are priced when processed. **Maximum queue time** `maxQueueDelay` (default 24 h, 1 h–7 d): an older pending head is *overdue*, after which anyone may call `processQueue()` and the monitor alerts |
@@ -249,10 +255,14 @@ Threat model (`design/threat_model.md`): oracle staleness/manipulation and order
 |---|---|---|---|
 | baseFee | 3000 pips | fixed per pool (v1) | — |
 | trigger | TimeWindowTrigger | {TimeWindow, Gap, Composite} | Timelock |
-| W / moveBps | 12 s / 5 bps | W ∈ {1, 2, 5, 12} | Timelock |
+| W / moveBps | 12 s / 5 bps | W ∈ {1, 2, 5, 12}; moveBps ∈ [1, 50] (wider needs a proposal) | Timelock |
 | k | 2.0 | 1.0–2.0 (k > 2 needs a proposal) | Timelock; guardian may lower |
 | δ (Gap) | TBD (pre-registration) | — | Timelock |
-| maxOracleAge | 1 s alert / 2 s hard | — | Timelock |
+| maxOracleAge (price) | 360 s hard (heartbeat + 60 s slack); alert at > 300 s (heartbeat) | — | Timelock |
+| oracle push rule | signal (> moveBps move) + deviation 10 bps + heartbeat 300 s | heartbeat 5–10 min | Off-chain (G1); deviation band also sets the haircut |
+| maxChangeBps | 150 | with a recovery path (A1) | Timelock |
+| NAV staleness | 360 s | = maxOracleAge | Timelock |
+| deposit/withdraw haircut | = deviation band (10 bps) | — | Timelock |
 | range width | §12.3 shape (≈ −4.6% / +4.3%) | — | Timelock |
 | edgeBuffer / T_edge | TBD (backtest) | — | Timelock |
 | re-centre method | A (external swap) | {A, B} | Timelock |

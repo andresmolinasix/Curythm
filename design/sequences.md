@@ -53,7 +53,8 @@ sequenceDiagram
     participant U as Updaters (N-of-M)
     participant R as Relayer (any)
     participant O as Oracle
-    U->>U: price = ETHUSDT ÷ smoothed USDCUSDT; sqrtPriceX96 in pool orientation; lastMove from 1 s returns
+    U->>U: price = ETHUSDT ÷ smoothed USDCUSDT; sqrtPriceX96 in pool orientation; lastMove from ETHUSDT 1 s returns (ceil sizeBps)
+    U->>U: push only on signal (new move), deviation (|p − last| > 10 bps) or heartbeat (300 s)
     U->>R: EIP-712 signatures over PriceUpdate
     R->>O: update(u, sigs sorted by signer)
     O->>O: quorum, distinct signers, monotonic ts, ts ≤ now + drift, |Δp| ≤ maxChangeBps, direction ∈ {-1,0,1},
@@ -61,7 +62,7 @@ sequenceDiagram
     O-->>R: PriceUpdated
 ```
 
-Checks: every rejection path reverts with its error, including `SqrtPriceMismatch`. `read()` never reverts and returns exactly 192 bytes. The update must land in the same second as the swaps it should price, ideally the same block before them (ARCHITECTURE §6).
+Checks: every rejection path reverts with its error, including `SqrtPriceMismatch` and the `maxChangeBps` bound, and the bound's recovery path accepts a genuine crash. `read()` never reverts and returns exactly 192 bytes. A **signal** update must land in the same second as the move, ideally the same block before the swaps it should price (ARCHITECTURE §6). Deviation and heartbeat updates only keep the price within the band.
 
 ## S3 Swap: base fee or surcharge
 
@@ -77,14 +78,14 @@ sequenceDiagram
     PM->>H: beforeSwap
     H->>H: gasleft() ≥ oracleGas·64/63 + 5000, else revert SafeCall__InsufficientGas
     H->>O: SafeCall.staticcallExact(oracle, oracleGas, read(), 192)
-    H->>H: age = block.timestamp − o.ts ≤ maxOracleAge?
+    H->>H: price age = block.timestamp − o.ts ≤ maxOracleAge (360 s)? (the trigger judges lastMove's own age vs W)
     H->>T: SafeCall.staticcallExact(trigger, triggerGas, multiplier(zeroForOne, amount, sqrtP, o), 32)
     H->>H: m' = min(m, maxMultiplierWad); fee = clamp(baseFee·m', minFee, maxFee)
     H-->>PM: (selector, 0, fee | OVERRIDE_FEE_FLAG)
     PM->>PM: execute swap at fee
     PM->>H: afterSwap(delta)
     H->>K: SafeCall.callExact(risk, riskGas, recordSwap(SwapRecord), 192)
-    H-->>H: emit SwapClassified; if HEDGE_NEEDED emit HedgeIntentRaised; if LEFT_RANGE emit OutOfRange; Alert if age > 1 s
+    H-->>H: emit SwapClassified; if HEDGE_NEEDED emit HedgeIntentRaised; if LEFT_RANGE emit OutOfRange; Alert if price age > 300 s
     H-->>PM: (selector, 0)
 ```
 
@@ -98,8 +99,8 @@ Checks: after an up-move within W, an ETH buy (`zeroForOne == false`) pays k × 
 | Oracle reverts / runs out of gas | `ok == false` | base | same |
 | Oracle returns the wrong length | length check | base | same |
 | Oracle price 0 or direction ∉ {−1,0,1} | post-decode validation | base | same |
-| Oracle older than `maxOracleAge` | `block.timestamp − ts` | base | `Alert(ORACLE_STALE)`, reason `ORACLE_STALE` |
-| Oracle older than `oracleAlertAge` but fresh enough | same | priced | `Alert(ORACLE_AGE)` |
+| Oracle price older than `maxOracleAge` (360 s) | `block.timestamp − ts` | base | `Alert(ORACLE_STALE)`, reason `ORACLE_STALE` |
+| Oracle price older than `oracleAlertAge` (300 s) but within 360 s | same | priced | `Alert(ORACLE_AGE)` |
 | Trigger fails (any of the above) | `ok`/length | base | `Alert(TRIGGER_FAILED)`, reason `TRIGGER_FAILED` |
 | Surcharge paused | `surchargePaused()` | base | reason `SURCHARGE_PAUSED` |
 | RiskEngine fails | `ok`/length | unchanged | `Alert(RISK_FAILED)`; no hedge/range events this swap |
