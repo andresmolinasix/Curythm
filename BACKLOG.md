@@ -90,7 +90,7 @@ Lanes A–H run **in parallel** after T0.3. Within a lane, tasks are sequential.
 | ID | Task | Acceptance |
 |---|---|---|
 | B1 | `TimeWindowTrigger` (W, moveBps, k; timelock-settable, moveBps ∈ [1, 50]): multiplier k when a move strictly larger than moveBps is at most W s old (judged by `lastMove.timestamp`, not the price's age) **and** the swap trades in its direction (up-move → ETH buys = `zeroForOne == false`) | Truth-table tests for all direction × age cases; fuzz on W, k; **gas: `multiplier()` ≤ 5.5k in-cap cold (trigger budget)**, asserted by a `CallOutGasBase` instance (`test_gas_beforeSwap_trigger`) **Status: done.** |
-| B2 | `GapTrigger` (δ, k): signed pool-vs-oracle deviation minus base fee > δ → k | Matches `d − fee` definition from Step 4 on fixture swaps (differential vs Python) |
+| B2 | `GapTrigger` (δ, k): signed pool-vs-oracle deviation minus base fee > δ → k | Matches `d − fee` definition from Step 4 on fixture swaps (differential vs Python) **Status: done.** |
 | B3 | `CounterMoveDiscount` (off by default; discount ∈ [0.8, 1.0], default 1.0) and `CompositeTrigger` (max firing surcharge k, else discount, else 1x; never discounts a surcharged swap) | Unit tests; disabled by default; fuzz: composite == each single-rule contract when only that rule is enabled; **gas: every contract ≤ 5.5k in-cap cold, CompositeTrigger with all rules on** |
 | B4 | Fee clamp library: baseFee × m within [minFee, maxFee] ≤ v4 max LP fee | Fuzz: never exceeds bounds |
  
