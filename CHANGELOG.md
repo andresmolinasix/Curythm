@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### C3 Hedge-band logic
+- `src/libraries/HedgeBand.sol`: the hedge-band rule and the `HedgeIntent` both emitters build. gap = Δ_book + hedgePosition (signed; a short hedge is negative). `isNeeded` = |gap| > band (strict); `build`; `fromUpdate(RiskUpdate)` for the hook; `fromEngine(IRiskEngine, sqrtPriceX96)` for the strategy. Both stamp `block.timestamp`.
+- **Who emits `ICuratedEvents.HedgeIntentRaised` (for lanes D and E):**
+  - **Hook (D4):** after a swap, `(needed, intent) = HedgeBand.fromUpdate(update)`; emit only if `needed` (the RiskEngine's `RISK_FLAG_HEDGE_NEEDED`). D4's tests assert it.
+  - **StrategyManager (E1–E4):** after EVERY re-centre, pull and restore: push the new position with `IRiskEngine.setPosition`, then `(, intent) = HedgeBand.fromEngine(riskEngine, sqrtPriceX96)` and emit, inside the band or not. E1–E4's tests assert it.
+  - **RiskEngine (C2):** computes only; emits nothing.
+- **Band on the strategy side** (integrator decision, option a): `IRiskEngine.hedgeBand()` as is: the current pushed position valued at the last swap's pool price. It follows `setPosition` at once but at a possibly older price; after a pull it is 0 and Δ_book is the idle ETH. The intent is informational: the keeper (G3) sizes the trade.
+- Tests: `test/unit/HedgeBand.t.sol` (truth table for short, long and zero hedges at, below and above the band; struct fields; hook-side builder against the RiskEngine flag; re-centre coupling through a test-only `StrategyCouplingHarness` on the real RiskEngine: re-centre, re-centre inside the band, pull, restore, each followed by `HedgeIntentRaised`; band valued at the last swap's price; README §12 rebalancing steps t0–t4 reproduced with `isNeeded`), `test/fuzz/HedgeBand.fuzz.t.sol` (rule vs direct reference; `fromUpdate` vs the real engine's flag).
+
 ### CI: fuzz seeds (owner decision 2026-12-03)
 - The required Differential check runs with a fixed fuzz seed (explicit in `[profile.diff.fuzz]`). New non-required `.github/workflows/nightly.yml`: the `ci` and `diff` suites with a random seed (printed; re-runnable on demand) and more runs, with persisted fuzz/invariant failures carried between nights by `actions/cache`. Failure persistence explicit in `foundry.toml`. Every failure found becomes a named regression test (CLAUDE.md). README CI section brought up to date (six jobs, `diff` and `coverage` profiles).
 
