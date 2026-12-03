@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### B1 TimeWindowTrigger
+- B1: `TimeWindowTrigger` (`src/TimeWindowTrigger.sol`), the default `IToxicityTrigger`. Returns k when the oracle's last move is strictly larger than `moveBps`, at most `W` s old (inclusive; a future timestamp counts as age 0) and in the swap's direction (up-move → `zeroForOne == false`, down-move → `zeroForOne == true`); otherwise 1x. Never reverts; one SLOAD; worst case 3,290 gas in-cap (budget 4k, cap 8k), 6,797 caller-side cold. Parameters (defaults W = 12 s, moveBps = 5, k = 2.0) are set by DEFAULT_ADMIN_ROLE (timelock) within W ∈ {1, 2, 5, 12}, k ∈ [1.0, 2.0], moveBps ∈ [1, 50] (owner decision), each with an event. Tests: exhaustive truth table (direction × side × age × size, 560 rows), fuzzing over W, k, moveBps, age and direction, and gas tests on `CallOutGasBase`; 100% coverage.
+
+## Report
+
 ### C1 LPMath
 - `src/libraries/LPMath.sol`: port of `test/reference/lp_math.py`. Human/WAD layer (amounts, value, xMax, liquidityFromValue, Δ, Γ, cash gamma, LVR rate, σ_fee, book lActive/Δ/Γ, strip bucket weights) and raw layer for an on-chain position at `sqrtPriceX96` via v4 `TickMath`/`SqrtPriceMath` (amounts, Δ, value, Γ, cash gamma; ETH/USDC 18/6 pool orientation).
 - Rounding (review checklist §2 Maths): amounts, values, `xMax` and `liquidityFromValue` round down; Δ, Γ, cash gamma (and the strip bucket weights, a Δ decomposition) round toward the larger magnitude; `lvrRate` (a cost) rounds up; `sigmaFee` (a metric) floors. Every √ and division has a stated direction; products and divisions use v4-core `FullMath`, √ uses OZ `Math.sqrt`.
