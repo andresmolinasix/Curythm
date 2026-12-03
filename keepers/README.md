@@ -33,3 +33,43 @@ Keys are read from the environment, never from arguments: `ORACLE_SIGNER_KEYS` (
 - **Running against A1's oracle.** The tests use the model; point `test_anvil.py` and `OracleTypedData.t.sol` at A1
   once it lands.
 - **Several relayers / priority-fee strategy** (threat T3).
+
+## Push rule: cost on the fixture days
+
+Tool: `python -m keepers.oracle_updater.cost`, run 2026-12-03. Methods and caveats:
+- **Gas** comes from Anvil (Osaka) receipts for every push of 2026-11-21, replayed into the **test-only model** of the
+  proposal (2-slot packed state, EIP-712, sorted ECDSA). It includes the 21k intrinsic cost and calldata. A1/A3
+  measure the real oracle.
+- **Base prices:** a snapshot of mainnet over 1,024 blocks to block 65,640,449 (17:21 UTC). Base fee median
+  0.0050 gwei; priority fee median-of-p50 0.0012 gwei, median-of-p90 0.0156 gwei. L1 data fee per push 4.71e-8 ETH,
+  from `GasPriceOracle.getL1Fee` on a real signed push.
+- **ETH/USD:** $1,662.01, the reference price at the end of 2026-12-01.
+
+**Pushes per day.** "fresh 12" = pushing every second while a move is younger than W = 12 s (design note §3, option a).
+
+| Day | Moves > 5 bps | signal + hb 300 s | signal + hb 600 s | signal + fresh 12 + hb 300 s | every second (ARCH §6) |
+|---|---:|---:|---:|---:|---:|
+| 2026-11-21 (high) | 1,551 | 1,715 | 1,613 | 9,599 | 86,400 |
+| 2026-09-22 (median) | 174 | 397 | 262 | 2,239 | 86,400 |
+
+Largest |Δprice| between consecutive pushes: 61.8 bps (high day) and 53.8 bps (median day), with heartbeat 300 or 600 s.
+So `maxChangeBps` must be well above 62 bps, or honest heartbeats get rejected; ≥ 150 bps leaves room for calmer
+days.
+
+**Gas per push** (steady state; the first push costs about 32k more because it writes zero → non-zero slots):
+
+| Quorum | Gas (median) | Calldata | Signed tx |
+|---:|---:|---:|---:|
+| 1 | 52,762 | 420 B | 535 B |
+| 2 | 60,409 | 580 B | 695 B |
+| 3 | 68,067 | 740 B | 855 B |
+
+**Cost per day on Base, quorum 2** (USD; p50 / p90 priority fee):
+
+| Day | signal + hb 300 s | signal + hb 600 s | signal + fresh 12 + hb 300 s | every second |
+|---|---:|---:|---:|---:|
+| 2026-11-21 (high) | $1.20 / $3.69 | $1.13 / $3.47 | $6.73 / $20.63 | $60.57 / $185.70 |
+| 2026-09-22 (median) | $0.28 / $0.85 | $0.18 / $0.56 | $1.57 / $4.81 | $60.57 / $185.70 |
+
+Per push: $0.00070 (p50) / $0.00215 (p90). The L1 data fee is about 11% of a push at p50. Quorum 1: about 12%
+cheaper; quorum 3: about 12% dearer.
