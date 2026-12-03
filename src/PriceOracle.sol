@@ -350,7 +350,7 @@ contract PriceOracle is IPriceOracle, AccessControlEnumerable, EIP712 {
     function _verifySignatures(bytes32 digest, bytes[] calldata signatures, uint256 q) internal view {
         uint256 n = signatures.length;
         if (n < q) revert PriceOracle__QuorumNotMet(n, q);
-        address last;
+        address last = address(0);
         for (uint256 i; i < n; ++i) {
             (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecoverCalldata(digest, signatures[i]);
             if (err != ECDSA.RecoverError.NoError || !hasRole(Roles.ORACLE_SIGNER_ROLE, signer)) {
