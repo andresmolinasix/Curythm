@@ -104,6 +104,42 @@ def test_switch_day_order(latency):
             assert tl.ts(b) >= e["fields"]["timestamp"] + latency > tl.ts(b - 1)
 
 
+@pytest.mark.parametrize("fifth", [False, True])
+@pytest.mark.parametrize("latency", [0, 1, 2])
+@pytest.mark.parametrize("mode", ["auto", "swaps-first", "update-first"])
+def test_each_tie_mode_under_both_block_times(fifth, latency, mode):
+    tl = tl_fifth() if fifth else tl_2s()
+    b = B5 if fifth else B2
+    t = tl.ts(b)
+    first = tl.first_block_at_or_after(t)
+    swaps = [make_swap(first, 4, t), make_swap(first + 1, 2, tl.ts(first + 1))]
+    rule = resolve_tie(mode, latency)
+    evs = merge(place([upd(t - latency)], tl, latency), swaps, tl, rule)
+    same_block_first = UPDATE_KIND if rule == "update-first" else SWAP_KIND
+    assert evs[0]["kind"] == same_block_first and evs[0]["block"] == evs[1]["block"] == first
+    assert evs[2]["kind"] == SWAP_KIND and evs[2]["block"] == first + 1  # the next block is never a tie
+
+
+def test_place_rejects_what_the_oracle_rejects():
+    tl = tl_2s()
+    t = ts_2s(B2)
+    assert place([upd(t - 60)], tl, 60)[0]["ts"] == t  # age exactly 60 s is accepted
+    with pytest.raises(ValueError, match="maxUpdateAge"):
+        place([upd(t - 61)], tl, 61)
+
+
+def test_place_rejects_future_drift_from_a_bad_timeline():
+    class Back:  # a timeline that would place an update in a block 2 s before its timestamp
+        def first_block_at_or_after(self, ts):
+            return 1
+
+        def ts(self, block):
+            return 98
+
+    with pytest.raises(ValueError, match="maxFutureDrift"):
+        place([upd(100)], Back(), 0)
+
+
 def test_updates_must_increase():
     with pytest.raises(ValueError, match="not increasing"):
         place([upd(100), upd(100)], tl_2s(), 1)
