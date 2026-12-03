@@ -1,0 +1,4 @@
+# Lane H replay exporter (Python 3.11). Pins match keepers/requirements.txt (G1).
+pyarrow==26.0.1
+pytest==9.2.0
+hypothesis==6.170.27
