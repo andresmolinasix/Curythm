@@ -147,37 +147,52 @@ contract RolesTest is CuratedHookFixtures, RoleMatrix {
         }
     }
 
-    function test_hook_guardianOnlyTightens() public {
+    /// @notice The Guardian contract can tighten both hook levers; the timelock can relax them. Holds before and after
+    ///         D5. (Until D5, the hook's own tests cover "guardian cannot relax"; D5 replaces that rule, see below.)
+    function test_hook_guardianTightens() public {
         vm.startPrank(address(guardianContract));
         curatedHook.setSurchargePaused(true);
-        vm.expectRevert(ICuratedHook.CuratedHook__NotRiskReducing.selector);
-        curatedHook.setSurchargePaused(false);
         curatedHook.setMaxMultiplier(1.5e18);
-        vm.expectRevert(ICuratedHook.CuratedHook__NotRiskReducing.selector);
-        curatedHook.setMaxMultiplier(1.6e18);
         vm.stopPrank();
+        assertTrue(curatedHook.surchargePaused());
+        assertEq(curatedHook.config().maxMultiplierWad, 1.5e18);
 
         vm.startPrank(timelock);
         curatedHook.setSurchargePaused(false);
         curatedHook.setMaxMultiplier(2e18);
         vm.stopPrank();
         assertFalse(curatedHook.surchargePaused());
+        assertEq(curatedHook.config().maxMultiplierWad, 2e18);
     }
 
-    /// @notice Guardian: any value in [1e18, current]; above current → NotRiskReducing; outside [1e18, 2e18] →
-    ///         ParameterOutOfBounds (checked first). The timelock may set any in-bounds value.
-    function testFuzz_hook_guardianMultiplier(uint256 current, uint256 next) public {
+    /// @notice Post-D5 rule (design/changes/F1.md §2.3, H-a, approved 2026-12-03): the Guardian contract may also
+    ///         relax (unpause, raise k within bounds); provenance is enforced in the Guardian, not the hook.
+    ///         SKIPPED until D5 merges (F1 follow-up: remove the skip).
+    function test_hook_guardianRelaxes_postD5() public {
+        vm.skip(true);
+        vm.startPrank(address(guardianContract));
+        curatedHook.setSurchargePaused(true);
+        curatedHook.setMaxMultiplier(1.5e18);
+        curatedHook.setSurchargePaused(false);
+        curatedHook.setMaxMultiplier(2e18);
+        vm.stopPrank();
+        assertFalse(curatedHook.surchargePaused());
+        assertEq(curatedHook.config().maxMultiplierWad, 2e18);
+    }
+
+    /// @notice Post-D5 rule: the Guardian contract may set any multiplier in [1e18, 2e18], whatever the current cap;
+    ///         outside the bounds → ParameterOutOfBounds. SKIPPED until D5 merges (F1 follow-up).
+    function testFuzz_hook_guardianMultiplier_postD5(uint256 current, uint256 next) public {
+        vm.skip(true);
         current = bound(current, 1e18, 2e18);
         vm.prank(timelock);
         curatedHook.setMaxMultiplier(current);
 
-        if (next < 1e18 || next > 2e18) {
-            vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
-        } else if (next > current) {
-            vm.expectRevert(ICuratedHook.CuratedHook__NotRiskReducing.selector);
-        }
+        bool inBounds = next >= 1e18 && next <= 2e18;
+        if (!inBounds) vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
         vm.prank(address(guardianContract));
         curatedHook.setMaxMultiplier(next);
+        if (inBounds) assertEq(curatedHook.config().maxMultiplierWad, next);
     }
 
     /// @notice A non-guardian, non-admin caller is rejected on both risk levers with GUARDIAN_ROLE named.
