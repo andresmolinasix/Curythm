@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, stdError} from "forge-std/Test.sol";
 
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -86,6 +86,44 @@ contract LPMathTest is Test {
         assertApproxEqRel(LPMath.value(l, 3000e18, PA, PB), 10_000e18, 1e6);
     }
 
+    // ------------------------------------------------------------------------------------------------ sqrtWad
+
+    /// @dev Expected values: ⌊√(x · 1e18)⌋ from Python `Decimal` at 80 digits.
+    function test_sqrtWad_knownValues() public pure {
+        assertEq(LPMath.sqrtWad(0), 0);
+        assertEq(LPMath.sqrtWad(1), 1e9, "1 wei -> 1e-9");
+        assertEq(LPMath.sqrtWad(1e18), 1e18);
+        assertEq(LPMath.sqrtWad(4e18), 2e18);
+        assertEq(LPMath.sqrtWad(2e18), 1414213562373095048);
+        assertEq(LPMath.sqrtWad(3000e18), 54772255750516611345);
+        assertEq(LPMath.sqrtWad(1677.35e18), 40955463615981689922);
+    }
+
+    function test_sqrtWad_revertsOnOverflow() public {
+        vm.expectRevert(stdError.arithmeticError);
+        LPMath.sqrtWad(type(uint256).max / 1e18 + 1);
+    }
+
+    // ------------------------------------------------------------------------------- liquidityFromValue rounding
+
+    /// @dev Rounds down: ≤ ⌊exact L⌋ (Python `Decimal`, 80 digits), short by < 1e-16 relative for these ranges.
+    ///      Before the C1 follow-up the fixture case returned 5510877419214490422552, above the exact floor.
+    function test_liquidityFromValue_roundsDown_fixture() public pure {
+        uint256 exactFloor = 5510877419214490421863;
+        uint256 l = LPMath.liquidityFromValue(10_000e18, 1677.35e18, 1600e18, 1750e18);
+        assertLe(l, exactFloor);
+        assertGe(l, exactFloor - exactFloor / 1e16);
+    }
+
+    function test_liquidityFromValue_roundsDown_wideLargeCapital() public pure {
+        uint256 exactFloor = 4969233750778414591747521392;
+        uint256 l = LPMath.liquidityFromValue(
+            526993489305305903042294831267, 38381775528080424643002, 9632609096972337495600, 41845980439067228548385
+        );
+        assertLe(l, exactFloor);
+        assertGe(l, exactFloor - exactFloor / 1e16);
+    }
+
     // ---------------------------------------------------------------------------------------------- reverts
 
     function test_revert_invalidRange() public {
@@ -128,10 +166,12 @@ contract LPMathTest is Test {
         LPMath.liquidityFromValue(1e18, PB, PA, PB);
     }
 
-    function test_revert_liquidityFromValue_degenerate() public {
-        // Pa < P < Pb by one wei each: the rounded denominator is not positive.
-        vm.expectRevert(LPMath.LPMath__DegenerateRange.selector);
-        LPMath.liquidityFromValue(1e18, 3000e18 + 1, 3000e18, 3000e18 + 2);
+    /// @dev Narrowest range (2 wei wide): the rounded-up denominator stays ≥ 1 wei, so no revert and L stays
+    ///      below the exact value (5.477e37, Python `Decimal`), conservatively.
+    function test_liquidityFromValue_narrowestRange_roundsDown() public pure {
+        uint256 l = LPMath.liquidityFromValue(1e18, 3000e18 + 1, 3000e18, 3000e18 + 2);
+        assertGt(l, 0);
+        assertLe(l, 54772255750516611345710671344017842548);
     }
 
     function test_revert_invalidTicks() public {

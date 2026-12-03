@@ -38,8 +38,6 @@ library LPMath {
     error LPMath__PriceOutOfRange(uint256 price, uint256 priceLower, uint256 priceUpper);
     /// @notice Tick bounds are not tickLower < tickUpper.
     error LPMath__InvalidTicks(int24 tickLower, int24 tickUpper);
-    /// @notice The rounded denominator of `liquidityFromValue` is not positive (range too narrow for WAD precision).
-    error LPMath__DegenerateRange();
 
     uint256 internal constant WAD = 1e18;
     uint256 internal constant Q96 = 2 ** 96;
@@ -110,6 +108,10 @@ library LPMath {
 
     /// @notice L for an in-range deposit of `capitalUsdc` at `price`: V0 / (2√P0 − √Pa − P0/√Pb)
     ///         (README §3.1; `lp_math.liquidity_from_value`).
+    /// @dev Rounds DOWN (it sizes deposits): the denominator is an upper bound of the exact one (√P and √Pb rounded
+    ///      up, √Pa and P/√Pb rounded down) and the final division floors. Result ≤ ⌊exact L⌋. The denominator D
+    ///      exceeds the exact one by < 5 wei (2⌈√P⌉ < 2, ⌊√Pa⌋ < 1, ⌊P/⌈√Pb⌉⌋ < 1 + P/Pb), so the shortfall is
+    ///      < L · 5 / D + 1 wei: ~1e-15 relative for a 0.1% range at 100 USDC/ETH, less for wider ranges.
     function liquidityFromValue(uint256 capitalUsdc, uint256 price, uint256 priceLower, uint256 priceUpper)
         internal
         pure
@@ -119,13 +121,12 @@ library LPMath {
         if (!(priceLower < price && price < priceUpper)) {
             revert LPMath__PriceOutOfRange(price, priceLower, priceUpper);
         }
-        uint256 sp = Math.sqrt(price * WAD);
-        uint256 sb = Math.sqrt(priceUpper * WAD);
-        // 2√P − √Pa − P/√Pb = (√P − √Pa) + (√P − P/√Pb) > 0 in exact arithmetic; rounding can break it for
-        // ranges a few wei wide.
+        uint256 sp = Math.sqrt(price * WAD, Math.Rounding.Ceil);
+        uint256 sb = Math.sqrt(priceUpper * WAD, Math.Rounding.Ceil);
+        // plus > minus always: ⌊√Pa⌋ ≤ ⌈√P⌉ (Pa < P) and ⌊P/⌈√Pb⌉⌋ ≤ P/√Pb < √P ≤ ⌈√P⌉ (P < Pb), so the
+        // denominator is ≥ 1 wei even for a range a few wei wide (L then rounds down coarsely, never up).
         uint256 plus = 2 * sp;
         uint256 minus = Math.sqrt(priceLower * WAD) + Math.mulDiv(price, WAD, sb);
-        if (plus <= minus) revert LPMath__DegenerateRange();
         return Math.mulDiv(capitalUsdc, WAD, plus - minus);
     }
 

@@ -113,4 +113,13 @@ contract LPMathFuzzTest is Test {
             assertApproxEqRel(LPMath.cashGammaRaw(s, tl, tu, lraw), LPMath.cashGamma(lWad, p, pa, pb), 1e9, "cashGamma");
         }
     }
+
+    /// @dev sqrtWad(x) = ⌊√(x·1e18)⌋ exactly: r² ≤ n < (r+1)², written as n − r² ≤ 2r to avoid overflow.
+    function testFuzz_sqrtWad_isFloorSqrt(uint256 x) public pure {
+        x = bound(x, 0, type(uint256).max / 1e18);
+        uint256 n = x * 1e18;
+        uint256 r = LPMath.sqrtWad(x);
+        assertLe(r * r, n);
+        assertLe(n - r * r, 2 * r);
+    }
 }
