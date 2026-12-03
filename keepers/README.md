@@ -34,7 +34,26 @@ Keys are read from the environment, never from arguments: `ORACLE_SIGNER_KEYS` (
   once it lands.
 - **Several relayers / priority-fee strategy** (threat T3).
 
-## Push rule: cost on the fixture days
+## Push rule: final (owner decisions 2026-12-03)
+
+Signal + deviation 10 bps + heartbeat 300 s. Tool: `python -m keepers.oracle_updater.cost day --raw-dir … --day …`.
+It runs one process per day, streams only that day plus a 1 h warm-up, and uses no Anvil and no network. Cost uses the
+quorum-2 gas (60,409) and the Base snapshot measured below; both are provisional until A1/A3.
+
+| | 2026-09-22 (median vol) | 2026-11-21 (high vol) |
+|---|---:|---:|
+| Pushes/day | 725 | 2,419 |
+| … signal / deviation / heartbeat / first | 174 / 460 / 90 / 1 | 1,551 / 797 / 70 / 1 |
+| Largest \|Δprice\| between consecutive pushes | 25.66 bps | 45.63 bps |
+| Largest 1 s / 10 s move | 20.40 / 23.63 bps | 45.77 / 135.36 bps |
+| A1 bound (150 bps + 5 bps/s since last accepted): rejected updates | 0 (max 0.105 of bound) | 0 (max 0.285 of bound) |
+| Cost/day, p50 / p90 priority | $0.51 / $1.56 | $1.70 / $5.20 |
+| Peak working set of the run | 61.6 MB | 61.6 MB |
+
+Submission latency and A1's 60 s max-age check are measured in I2. The updater signs an update in the same second as
+the observation, well within that 60 s.
+
+## Push rule: first measurement (before the deviation push)
 
 Tool: `python -m keepers.oracle_updater.cost`, run 2026-12-03. Methods and caveats:
 - **Gas** comes from Anvil (Osaka) receipts for every push of 2026-11-21, replayed into the **test-only model** of the

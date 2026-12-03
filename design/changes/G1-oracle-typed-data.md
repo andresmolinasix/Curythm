@@ -105,20 +105,28 @@ governance acts. Recovery is A1's to implement. Two candidates:
 (i) needs no extra signer coordination. (ii) makes no assumption about how fast markets move, but needs all M signers
 online during the stress event.
 
-**Data** (fixture days, `keepers/oracle_updater/cost.py`):
-- Before the deviation push, with signal + heartbeat 300 s, the largest |Δprice| between consecutive pushes was
-  61.8 bps on the high day (2026-11-21) and 53.8 bps on the median day (2026-09-22).
-- With the deviation push, the gap between consecutive pushes is bounded by 10 bps plus one second's move.
-  `keepers/tests/test_ci_fixture.py::test_deviation_bounds_gap_between_pushes` checks this on the CI hour.
-- So under normal operation, 150 bps is only reached after a 1 s jump of about 140 bps, or after an outage.
-- For (i), the largest |Δprice| over horizons of 1 s – 1 h on both days is in `keepers/README.md` once re-measured.
-  The re-measurement with the deviation push was interrupted (machine low on memory) and is pending.
+**Data** (fixture days, final push rule: signal + deviation 10 bps + heartbeat 300 s; `python -m
+keepers.oracle_updater.cost day`, one streamed process per day):
 
-**Cost.** Measured before the deviation push (quorum 2, ~60.4k gas/push on the test-only model; Base snapshot
-2026-12-03; ETH $1,662). With signal + heartbeat 300 s, the high day was 1,715 pushes ($1.20/day at p50 priority,
-$3.69 at p90) and the median day 397 pushes ($0.28 / $0.85). Pushing every second costs $60.57 / $185.70 per day.
-Counts and cost with the deviation push: pending re-measurement (see above). They go in `keepers/README.md` and
-`changes/G1.md`.
+| | 2026-09-22 (median vol) | 2026-11-21 (high vol) |
+|---|---:|---:|
+| Pushes/day: signal / deviation / heartbeat (+1 first) | 174 / 460 / 90 → **725** | 1,551 / 797 / 70 → **2,419** |
+| Largest \|Δprice\| between consecutive pushes | 25.7 bps | 45.6 bps |
+| Largest 1 s / 10 s move of the reference | 20.4 / 23.6 bps | 45.8 / 135.4 bps |
+| A1 bound 150 bps + 5 bps/s since last accepted push: rejected updates | **0** (max use 0.11 of the bound) | **0** (max use 0.29 of the bound) |
+| Cost/day, quorum 2 (p50 / p90 priority) | $0.51 / $1.56 | $1.70 / $5.20 |
+
+- Before the deviation push (signal + heartbeat only), the largest gap was 61.8 bps (high day) and 53.8 bps (median day).
+- With the deviation push, the gap is at most 10 bps plus one second's move; the high day's 45.6 bps is a single 1 s
+  jump, pushed as a signal. `test_ci_fixture.py::test_deviation_bounds_gap_between_pushes` checks this bound on the
+  CI hour.
+- The time-scaled bound never came close to rejecting an honest update on either day. The fixed 150 bps would only be
+  hit after a 1 s jump of more than about 140 bps, or after an outage; the 5 bps/s term then reopens the oracle within
+  seconds of the next push.
+
+**Cost assumptions:** ~60.4k gas per push (quorum 2, measured on the test-only model; provisional until A1/A3 measure
+the real oracle). Base fee snapshot from 2026-12-03 17:21 UTC; ETH at $1,662. For comparison, pushing every second
+costs $60.57 / $185.70 per day. Submission latency and A1's 60 s max-age check are measured in I2.
 
 **Superseded:** the original conflicts listed here (1 s freshness, 2 s `maxOracleAge`, NAV staleness, `maxChangeBps`,
 T3 ordering) are resolved by the decisions above. T3 still applies to the `signal` push: it should land before swaps in
