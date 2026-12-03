@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Hook initialization (owner decision 2026-12-03)
-- `beforeInitialize` is admin-only and checks the whole PoolKey against constructor immutables (native ETH, USDC, dynamic fee, 60, this); one pool only. Deploy order: deploy → initialize → bind RiskEngine → assert → renounce. E1 rejects the first liquidity add at an off price. New threat T25 (init front-run). ARCHITECTURE §4 `afterInitialize` aligned with the frozen interface. BACKLOG D1, E1, I2; sequence S1.
+- `beforeInitialize` is admin-only and checks the whole PoolKey against constructor immutables (native ETH, USDC, dynamic fee, 60, this); one pool only. Deploy order: deploy → initialize → bind RiskEngine → assert → renounce. E1 rejects the first liquidity add at an off price. After the handover the timelock may initialize a still-unbound hook (recovery); after binding nobody can. No deployment (testnet included) until D5's setter bounds are merged. New threat T25 (init front-run). ARCHITECTURE §4 `afterInitialize` aligned with the frozen interface. BACKLOG D1, E1, I2; sequence S1.
 
 ### T0.3 Test harness
 
