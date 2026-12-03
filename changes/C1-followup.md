@@ -1,0 +1,3 @@
+### C1 follow-up (review)
+- `LPMath.liquidityFromValue` now rounds down (it sizes deposits): √P and √Pb rounded up in the denominator. Before, it could return 1 wei-scale more than ⌊exact L⌋ (13,003 of 20,000 random cases, including the §12 market vector). The `LPMath__DegenerateRange` branch became unreachable and was removed.
+- Tests: `sqrtWad` known values, overflow revert and exact-floor fuzz; `liquidityFromValue` pinned against exact floors (Python `Decimal`); `diff/LPMathRounding.t.sol` fuzzes the rounding direction against an exact `Decimal` reference (`lp_math_ffi.py liquidity_exact`).
