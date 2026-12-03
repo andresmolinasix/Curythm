@@ -245,9 +245,13 @@ abstract contract Fixtures is Test {
     // ------------------------------------------------------------------ gas measurement
     /// @notice Marks the call-out targets (oracle, trigger, RiskEngine) and all their storage slots cold, so a
     ///         measured swap pays the worst-case cold-access cost even if fixture helpers (e.g. `setOraclePrice`)
-    ///         touched them earlier in the same test. Call it immediately before the measured swap.
+    ///         touched them earlier in the same transaction. Call it immediately before the measured swap.
     /// @dev Uses `vm.cool` (as test/gas/CallOutGas.t.sol does). Zero addresses are skipped, so lanes without one of
     ///      the three can pass address(0).
+    ///      Scope: this project runs forge with `isolate = true` (confirmed in `forge config`), so every top-level call
+    ///      from a test is its own transaction and starts cold; helper calls made before a measured swap cannot leave
+    ///      the targets warm. `coolCallOuts` is for warm-ups WITHIN one call (e.g. a wrapper or callback that touches a
+    ///      target and then performs the measured swap in the same transaction), or for runs with isolation off.
     function coolCallOuts(address oracle_, address trigger_, address risk_) internal virtual {
         if (oracle_ != address(0)) vm.cool(oracle_);
         if (trigger_ != address(0)) vm.cool(trigger_);

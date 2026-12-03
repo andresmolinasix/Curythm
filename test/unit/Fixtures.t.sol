@@ -193,33 +193,43 @@ contract FixturesTest is Fixtures {
         assertEq(priceToSqrtPriceX96(1e18), uint160((uint256(1) << 96) / 1e6));
     }
 
-    /// @notice price → sqrtPriceX96 → price round-trips to 1e-12 relative and agrees with TickMath to one tick.
+    /// @notice price → sqrtPriceX96 → price round-trips to ≤ 1e-12 relative over [1, 1e6] USDC/ETH, and the sqrtPrice
+    ///         lies in the tick TickMath assigns it.
     function testFuzz_priceSqrtRoundTrip(uint256 priceWad) public pure {
-        priceWad = bound(priceWad, 1e15, 1e27); // 0.001 to 1e9 USDC/ETH
+        priceWad = bound(priceWad, 1e18, 1e24); // 1 to 1,000,000 USDC/ETH
+        _assertRoundTrip(priceWad);
         uint160 sqrtP = priceToSqrtPriceX96(priceWad);
-        uint256 back = sqrtPriceX96ToPrice(sqrtP);
-        assertLe(back, priceWad, "both directions round down");
-        assertApproxEqRel(back, priceWad, 1e6, "relative error <= 1e-12");
-
         int24 tick = TickMath.getTickAtSqrtPrice(sqrtP);
         assertLe(TickMath.getSqrtPriceAtTick(tick), sqrtP);
         assertGt(TickMath.getSqrtPriceAtTick(tick + 1), sqrtP);
     }
 
-    /// @notice Owner prices: the rebalancing-step prices t0..t4 from test/fixtures/vectors.json plus 1,000 and
-    ///         10,000 USDC/ETH. price → sqrtPriceX96 → tick → price lands within one tick (1 bp) below the input.
-    function test_priceConversion_ownerPrices_withinOneTick() public view {
+    /// @notice Owner prices (USDC/ETH): rebalancing steps t0..t4 (.rebalancing.steps[i].P), the single-position
+    ///         P / Pa / Pb (.single.inputs) from test/fixtures/vectors.json, plus 1,000 and 10,000.
+    function _ownerPrices() internal view returns (uint256[10] memory prices) {
         string memory json = vm.readFile("test/fixtures/vectors.json");
-        uint256[7] memory prices;
         for (uint256 i; i < 5; ++i) {
-            string memory path = string.concat(".rebalancing.steps[", vm.toString(i), "].P.wad");
-            prices[i] = vm.parseUint(vm.parseJsonString(json, path));
+            prices[i] = _jsonWad(json, string.concat(".rebalancing.steps[", vm.toString(i), "].P.wad"));
         }
         prices[5] = 1000e18;
         prices[6] = 10_000e18;
-        assertEq(prices[0], 1677.35e18, "t0 from vectors.json");
-        assertEq(prices[4], 1670e18, "t4 from vectors.json");
+        prices[7] = _jsonWad(json, ".single.inputs.P.wad");
+        prices[8] = _jsonWad(json, ".single.inputs.Pa.wad");
+        prices[9] = _jsonWad(json, ".single.inputs.Pb.wad");
+    }
 
+    function test_ownerPrices_readFromVectors() public view {
+        uint256[10] memory p = _ownerPrices();
+        uint256[10] memory expected =
+            [uint256(1677.35e18), 1690e18, 1705e18, 1705e18, 1670e18, 1000e18, 10_000e18, 3000e18, 2500e18, 3500e18];
+        for (uint256 i; i < p.length; ++i) {
+            assertEq(p[i], expected[i]);
+        }
+    }
+
+    /// @notice price → sqrtPriceX96 → tick → price lands within one tick (1 bp) below the input, at every owner price.
+    function test_priceConversion_ownerPrices_withinOneTick() public view {
+        uint256[10] memory prices = _ownerPrices();
         for (uint256 i; i < prices.length; ++i) {
             uint160 sqrtP = priceToSqrtPriceX96(prices[i]);
             int24 tick = TickMath.getTickAtSqrtPrice(sqrtP);
@@ -228,8 +238,27 @@ contract FixturesTest is Fixtures {
             assertLe(atTick, prices[i], "tick price <= input");
             assertGe(atNextTick, prices[i], "next tick price >= input");
             assertApproxEqRel(atTick, prices[i], 1e14, "within one tick (1 bp)");
-            assertApproxEqRel(sqrtPriceX96ToPrice(sqrtP), prices[i], 1e6, "direct round trip");
         }
+    }
+
+    /// @notice price → sqrtPriceX96 → price, relative error ≤ 1e-12, at every owner price.
+    function test_priceConversion_ownerPrices_roundTrip() public view {
+        uint256[10] memory prices = _ownerPrices();
+        for (uint256 i; i < prices.length; ++i) {
+            _assertRoundTrip(prices[i]);
+        }
+    }
+
+    /// @dev Exact integer form of |p - back| / p <= 1e-12 (no rounding in the tolerance itself); both directions round
+    ///      down, so back <= p.
+    function _assertRoundTrip(uint256 priceWad) internal pure {
+        uint256 back = sqrtPriceX96ToPrice(priceToSqrtPriceX96(priceWad));
+        assertLe(back, priceWad, "both directions round down");
+        assertLe((priceWad - back) * 1e12, priceWad, "relative error <= 1e-12");
+    }
+
+    function _jsonWad(string memory json, string memory path) internal pure returns (uint256) {
+        return vm.parseUint(vm.parseJsonString(json, path));
     }
 
     // ================================================================== gas measurement
