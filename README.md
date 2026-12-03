@@ -4,7 +4,7 @@ A Uniswap v4 hook and vault for an ETH/USDC 0.30% dynamic-fee pool. The hook pri
 
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Build plan: [BACKLOG.md](BACKLOG.md)
-- Research inputs: `docs/research/` (research README with the §12 test vectors, `curated_route_v1.md`, `model/lp_math.py`)
+- Research inputs: `research/` (local only, git-ignored): `research_README.md` with the §12 test vectors, `curated_route_v1.md`, `lp_math.py`
 
 Status: **T0.1 scaffold.** No production contracts yet.
 
@@ -66,9 +66,10 @@ The tree holds exactly one copy of v4-core and one of OpenZeppelin Contracts. So
 
 ### CI
 
-`.github/workflows/test.yml` has three jobs:
+`.github/workflows/test.yml` has four jobs:
 - **Build, format, test:** `forge soldeer install`, `forge fmt --check`, `forge build --sizes`, `forge test`.
 - **Coverage:** `forge coverage --ir-minimum`, with a ≥ 90% line gate on `src/`. The gate is skipped while `src/` has no lines.
+- **forge lint:** report-only (never fails the build). It replaces Aderyn, which is retired upstream.
 - **Slither:** `--fail-high`. Skipped while `src/` has no contracts.
 
 ## Layout
@@ -77,7 +78,7 @@ The tree holds exactly one copy of v4-core and one of OpenZeppelin Contracts. So
 src/                 contracts (interfaces/, libraries/ from T0.2)
 test/                Smoke.t.sol, utils/ (HookMiner, Artifacts); unit/ fuzz/ invariant/ integration/ replay/ from T0.2–T0.3
 script/              deployment scripts
-docs/research/       research inputs (read-only)
+research/            research inputs (local only, git-ignored)
 ```
 
 ## Commands
