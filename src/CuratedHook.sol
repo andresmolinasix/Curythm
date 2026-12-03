@@ -16,17 +16,30 @@ import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/Pool
 import {BaseHook} from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
 
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {
+    ALERT_ORACLE_AGE,
+    ALERT_ORACLE_FAILED,
+    ALERT_ORACLE_STALE,
+    ALERT_POOL_ORACLE_DEVIATION,
+    ALERT_RISK_FAILED,
+    ALERT_TRIGGER_FAILED,
     FEE_REASON_BASE,
     FEE_REASON_ORACLE_FAILED,
     FEE_REASON_ORACLE_STALE,
     FEE_REASON_SURCHARGED,
     FEE_REASON_SURCHARGE_PAUSED,
     FEE_REASON_TRIGGER_FAILED,
+    HedgeIntent,
     HookConfig,
     ORACLE_READ_RETURN_LENGTH,
     OracleState,
+    RISK_FLAG_HEDGE_NEEDED,
+    RISK_FLAG_LEFT_RANGE,
+    RISK_RECORD_RETURN_LENGTH,
+    RiskUpdate,
+    SwapRecord,
     TRIGGER_RETURN_LENGTH,
     WAD
 } from "./interfaces/CuratedTypes.sol";
@@ -36,6 +49,7 @@ import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "./interfaces/IToxicityTrigger.sol";
 import {Roles} from "./interfaces/Roles.sol";
 import {FeeClamp} from "./libraries/FeeClamp.sol";
+import {HedgeBand} from "./libraries/HedgeBand.sol";
 import {SafeCall} from "./libraries/SafeCall.sol";
 
 /// @title CuratedHook — the Curated Liquidity Hook (v1) for the native-ETH/USDC dynamic-fee pool
@@ -50,7 +64,8 @@ import {SafeCall} from "./libraries/SafeCall.sol";
 ///      - D2: liquidity gate in `_beforeAddLiquidity` / `_beforeRemoveLiquidity` (only the StrategyManager).
 ///      - D3: `_price` — oracle and trigger through `SafeCall.staticcallExact`, fee via `FeeClamp` (fail-open);
 ///        the pricing of each swap goes to transient storage for afterSwap.
-///      - D4: `_afterSwap` — `SafeCall.callExact` to `IRiskEngine.recordSwap`, events.
+///      - D4: `_afterSwap` — `SafeCall.callExact` to `IRiskEngine.recordSwap`, SwapClassified, hedge/range events,
+///        alerts.
 ///      - D5: parameter bounds (gas caps, integrator margin) in the setters.
 ///      Every external call the hook makes goes through `src/libraries/SafeCall.sol` (from D3). Call-out targets are
 ///      held in storage (timelock-settable) and their gas caps in `HookConfig`, so D3/D4 need no layout change.
@@ -66,6 +81,8 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     /// @param oracleAge block.timestamp − oracle timestamp (0 for a timestamp up to MAX_ORACLE_FUTURE_DRIFT ahead);
     ///        0 when !oracleOk.
     /// @param oraclePrice Oracle price (USDC/ETH, 1e18); 0 when !oracleOk.
+    /// @param oracleSqrtPriceX96 Oracle sqrtPriceX96 (pool orientation, within v4's range); 0 when !oracleOk. Used by
+    ///        afterSwap for the pool/oracle deviation alert.
     struct Pricing {
         uint24 fee;
         uint256 multiplierWad;
@@ -73,6 +90,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         bool oracleOk;
         uint256 oracleAge;
         uint256 oraclePrice;
+        uint160 oracleSqrtPriceX96;
     }
 
     /// @notice Required tick spacing of the bound pool (ARCHITECTURE §3).
@@ -104,6 +122,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     bool internal transient _tOracleOk;
     uint256 internal transient _tOracleAge;
     uint256 internal transient _tOraclePrice;
+    uint160 internal transient _tOracleSqrtPriceX96;
 
     /// @param pm The v4 PoolManager.
     /// @param admin Initial DEFAULT_ADMIN_ROLE holder (the deployer; hands over to the timelock in S1).
@@ -349,17 +368,47 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         _tOracleOk = p.oracleOk;
         _tOracleAge = p.oracleAge;
         _tOraclePrice = p.oraclePrice;
+        _tOracleSqrtPriceX96 = p.oracleSqrtPriceX96;
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, p.fee | LPFeeLibrary.OVERRIDE_FEE_FLAG);
     }
 
-    /// @dev D4: fail-open `SafeCall.callExact` to `IRiskEngine.recordSwap`, then SwapClassified / HedgeIntentRaised /
-    ///      OutOfRange / Alert.
-    function _afterSwap(address, PoolKey calldata, SwapParams calldata, BalanceDelta, bytes calldata)
+    /// @dev Accounting (ARCHITECTURE §4, D4), never reverting because of a dependency:
+    ///      1. reads this swap's pricing from transient storage (`_swapPricing`, written by beforeSwap) and the pool's
+    ///         post-swap sqrtPrice and tick (StateLibrary, trusted PoolManager as in `_price`);
+    ///      2. `IRiskEngine.recordSwap(SwapRecord)` through `SafeCall.callExact` (riskGas cap, exactly 192 bytes). A
+    ///         failed call or an out-of-bounds `RiskUpdate` (`_validRiskUpdate`) → Alert(RISK_FAILED), no hedge or
+    ///         range events. Otherwise HedgeIntentRaised iff RISK_FLAG_HEDGE_NEEDED (intent = HedgeBand.fromUpdate)
+    ///         and OutOfRange iff RISK_FLAG_LEFT_RANGE;
+    ///      3. SwapClassified;
+    ///      4. alerts (`_alerts`), also while the surcharge is paused.
+    ///      When the oracle read failed, `oracleAge` is type(uint256).max in both the SwapRecord and SwapClassified
+    ///      (CuratedTypes `SwapRecord.oracleAge`) and `oraclePrice` is 0. The only revert left is
+    ///      `SafeCall__InsufficientGas` when the swap carries too little gas to forward the riskGas cap (T22).
+    function _afterSwap(address, PoolKey calldata, SwapParams calldata params, BalanceDelta delta, bytes calldata)
         internal
-        pure
         override
         returns (bytes4, int128)
     {
+        Pricing memory p = _swapPricing();
+        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(_poolId);
+        SwapRecord memory r = SwapRecord({
+            zeroForOne: params.zeroForOne,
+            amount0: delta.amount0(),
+            amount1: delta.amount1(),
+            feePips: p.fee,
+            multiplierWad: p.multiplierWad,
+            flagged: p.multiplierWad > WAD,
+            oraclePrice: p.oraclePrice,
+            oracleAge: p.oracleOk ? p.oracleAge : type(uint256).max,
+            sqrtPriceX96After: sqrtPriceAfter,
+            tickAfter: tickAfter,
+            feeReason: p.reason
+        });
+        _recordRisk(r);
+        emit SwapClassified(
+            _poolId, r.zeroForOne, r.amount0, r.amount1, r.feePips, r.multiplierWad, r.flagged, r.oracleAge, r.feeReason
+        );
+        _alerts(p, sqrtPriceAfter);
         return (this.afterSwap.selector, 0);
     }
 
@@ -394,6 +443,8 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             p.oracleOk = true;
             p.oraclePrice = o.price;
             p.oracleAge = block.timestamp > o.timestamp ? block.timestamp - o.timestamp : 0;
+            // forge-lint: disable-next-line(unsafe-typecast) — `_validOracle` bounds it below MAX_SQRT_PRICE (uint160).
+            p.oracleSqrtPriceX96 = uint160(o.sqrtPriceX96);
         }
 
         if (_surchargePaused) {
@@ -438,8 +489,89 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             reason: _tReason,
             oracleOk: _tOracleOk,
             oracleAge: _tOracleAge,
-            oraclePrice: _tOraclePrice
+            oraclePrice: _tOraclePrice,
+            oracleSqrtPriceX96: _tOracleSqrtPriceX96
         });
+    }
+
+    /// @dev Step 2 of afterSwap: the fail-open RiskEngine call and the events derived from its `RiskUpdate`.
+    function _recordRisk(SwapRecord memory r) internal {
+        (bool ok, bytes memory data) = SafeCall.callExact(
+            address(_riskEngine),
+            _config.riskGas,
+            abi.encodeCall(IRiskEngine.recordSwap, (r)),
+            RISK_RECORD_RETURN_LENGTH
+        );
+        RiskUpdate memory u;
+        if (ok) {
+            u = abi.decode(data, (RiskUpdate));
+            ok = _validRiskUpdate(u);
+        }
+        if (!ok) {
+            emit Alert(_poolId, ALERT_RISK_FAILED, 0);
+            return;
+        }
+        if (u.flags & RISK_FLAG_HEDGE_NEEDED != 0) {
+            (, HedgeIntent memory intent) = HedgeBand.fromUpdate(u);
+            emit HedgeIntentRaised(intent);
+        }
+        if (u.flags & RISK_FLAG_LEFT_RANGE != 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) — `_validRiskUpdate` bounds both to [MIN_TICK, MAX_TICK].
+            emit OutOfRange(_poolId, r.tickAfter, int24(u.tickLower), int24(u.tickUpper));
+        }
+    }
+
+    /// @dev Bounds that keep afterSwap revert-free on any 192-byte payload (fail-open, §5):
+    ///      |deltaBook| and |hedgePosition| ≤ type(int256).max / 2, so `HedgeBand.build`'s checked
+    ///      `deltaBook + hedgePosition` cannot overflow; tickLower and tickUpper within [MIN_TICK, MAX_TICK], so the
+    ///      int24 casts for OutOfRange are exact; and tickLower < tickUpper when RISK_FLAG_LEFT_RANGE is set (a range is
+    ///      only reported when there is one: with no position the RiskEngine returns an empty range and no flag).
+    function _validRiskUpdate(RiskUpdate memory u) internal pure returns (bool) {
+        int256 half = type(int256).max / 2;
+        int256 minTick = TickMath.MIN_TICK;
+        int256 maxTick = TickMath.MAX_TICK;
+        bool ok = u.deltaBook >= -half && u.deltaBook <= half && u.hedgePosition >= -half && u.hedgePosition <= half
+            && u.tickLower >= minTick && u.tickLower <= maxTick && u.tickUpper >= minTick && u.tickUpper <= maxTick;
+        if (ok && u.flags & RISK_FLAG_LEFT_RANGE != 0) ok = u.tickLower < u.tickUpper;
+        return ok;
+    }
+
+    /// @dev Step 4 of afterSwap. At most one oracle alert: ORACLE_FAILED (value 0) if the read failed, else
+    ///      ORACLE_STALE (value age) if age > maxOracleAge, else ORACLE_AGE (value age) if age > oracleAlertAge.
+    ///      POOL_ORACLE_DEVIATION (value bps, rounded up) when the oracle read is valid and the post-swap pool price
+    ///      deviates from the oracle price by more than maxPoolOracleDeviationBps. TRIGGER_FAILED (value 0) when the
+    ///      fee fell back because of the trigger.
+    function _alerts(Pricing memory p, uint160 sqrtPriceAfter) internal {
+        PoolId id = _poolId;
+        if (!p.oracleOk) {
+            emit Alert(id, ALERT_ORACLE_FAILED, 0);
+        } else {
+            if (p.oracleAge > _config.maxOracleAge) emit Alert(id, ALERT_ORACLE_STALE, p.oracleAge);
+            else if (p.oracleAge > _config.oracleAlertAge) emit Alert(id, ALERT_ORACLE_AGE, p.oracleAge);
+            uint256 dev = _deviationBps(sqrtPriceAfter, p.oracleSqrtPriceX96);
+            if (dev > _config.maxPoolOracleDeviationBps) emit Alert(id, ALERT_POOL_ORACLE_DEVIATION, dev);
+        }
+        if (p.reason == FEE_REASON_TRIGGER_FAILED) emit Alert(id, ALERT_TRIGGER_FAILED, 0);
+    }
+
+    /// @dev |P_pool / P_oracle − 1| in bps, rounded up, from the two sqrtPrices (both pool orientation, so the price
+    ///      ratio is the square of the sqrt ratio). With s = |√P_pool − √P_oracle| / √P_oracle (WAD, rounded up):
+    ///      pool above oracle → (1 + s)² − 1 = s(2 + s); pool below → 1 − (1 − s)² = s(2 − s). Both are increasing in
+    ///      s, so rounding s up only rounds the result up. Overflow-free for any uint160 / non-zero uint256 inputs:
+    ///      s ≥ 1e36 (sqrt ratio above 1e18, far outside any v4 price pair that matters) saturates to type(uint256).max;
+    ///      below it, s(2 + s) < 1e73. `sqrtOracle` is non-zero (`_validOracle`).
+    function _deviationBps(uint160 sqrtPool, uint256 sqrtOracle) internal pure returns (uint256) {
+        uint256 sp = sqrtPool;
+        uint256 s =
+            Math.mulDiv(sp > sqrtOracle ? sp - sqrtOracle : sqrtOracle - sp, WAD, sqrtOracle, Math.Rounding.Ceil);
+        uint256 devWad;
+        if (sp >= sqrtOracle) {
+            if (s >= 1e36) return type(uint256).max;
+            devWad = Math.mulDiv(s, 2 * WAD + s, WAD, Math.Rounding.Ceil);
+        } else {
+            devWad = Math.mulDiv(s, 2 * WAD - s, WAD, Math.Rounding.Ceil);
+        }
+        return Math.ceilDiv(devWad, 1e14);
     }
 
     /// @dev Semantic checks after decoding (fail-open, §5): non-zero price and timestamp, sqrtPriceX96 within v4's
