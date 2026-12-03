@@ -1,8 +1,8 @@
 # lastMove spec (A2, off-chain)
 
-Owner: lane A. Status: **normative**. §6 (gaps) and §7 (threshold coupling) are owner decisions of 2026-12-03. §10
-records a finding about opposite-direction moves and points to a proposal (`design/changes/A2.md`), which is not
-adopted. Sources: research `curated/c1_reference.py` (the reference series),
+Owner: lane A. Status: **normative**. §6 (gaps), §7 (threshold coupling) and the single record (§3, §10) are owner decisions of 2026-12-03. §10
+records a finding about opposite-direction moves and points to a proposal (`design/changes/A2.md`), deferred to a
+pre-registered research test. Sources: research `curated/c1_reference.py` (the reference series),
 ARCHITECTURE §6, `design/changes/G1-oracle-typed-data.md` §2, BACKLOG A2.
 
 The rule is implemented **once**, in `keepers/oracle_updater/reference.py` (G1), and shared by the updater (G1), the
@@ -36,7 +36,8 @@ if move:
     sizeBps   = ceil(abs(r) * 1e4)             # float64 product, then ceiling
 ```
 
-The latest move wins: each move overwrites the record, and a bar without a move leaves it unchanged. Until the first
+The latest move wins: each move overwrites the record, and a bar without a move leaves it unchanged. **Owner decision 2026-12-03:** the single record is final for v1; a per-direction record is deferred to a
+pre-registered research test (`design/changes/A2.md`). Until the first
 move, the record is empty. Research encodes empty as `last_move_ts = −1`, sign 0; on chain it is `(0, 0, 0)`, and A1
 enforces `timestamp == 0 ⇔ direction == 0 ⇔ sizeBps == 0`.
 
@@ -161,6 +162,7 @@ record flips, and swaps in the first direction are no longer surcharged. Measure
 (`c12_step6_panel.py`, `prim_W{w}_L{lag}`) and the swap markouts (`c2_swaps.py`) use that single record. So the
 backtested edge already includes these flips, and the v1 contracts implement exactly what was tested.
 
-Because the share is far above 1%, a per-direction record is proposed in `design/changes/A2.md`. It would change the
-frozen interfaces, so it is not implemented. The proposal recommends a backtest of a per-direction flag before any
-change. Until the owner decides, this spec (single record, latest move wins) stands.
+Because the share is far above 1%, a per-direction record was proposed in `design/changes/A2.md`. **Owner decision
+2026-12-03:** v1 keeps the single record. The per-direction flag `prim2_W12_L0` gets a pre-registered Step 6 test, and
+it is adopted only if its extra flagged swaps have LP markouts (12 / 60 / 300 s) at least as negative as the currently
+surcharged ones and the modeled net gain after a 10–25% elasticity haircut is positive.
