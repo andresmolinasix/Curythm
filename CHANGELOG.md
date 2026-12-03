@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Process (owner decisions 2026-12-03)
+- CLAUDE.md: a required check failing in code the PR didn't touch is reproduced on `main`; if pre-existing, the owning lane fixes it first (regression test + fix) and the PR waits; never patch another lane's code in a PR.
+- CLAUDE.md: CI's Coverage job is the gate; lanes run coverage locally only on their own files (or skip it when memory is low and say so); at most five Claude sessions at once.
+
 ### B4 FeeClamp
 - B4: `FeeClamp` library (`src/libraries/FeeClamp.sol`): fee = clamp(⌈baseFee × min(m, maxMultiplierWad) / 1e18⌉, lo, hi) with hi = min(maxFee, MAX_LP_FEE), lo = min(minFee, hi). Rounds up only with a remainder (owner decision; m = 1x returns exactly baseFee, exact products at minFee/maxFee return that bound), always clamps (also m = 1x: the fail-open base-fee path `fee(baseFee, 1e18, …)` is clamped too), never reverts for any input. `isValidConfig` (minFee ≤ baseFee ≤ maxFee ≤ MAX_LP_FEE, 1x ≤ cap ≤ 2x; the cap ≥ 1x rule is an owner condition) for the hook's setters (D5). 379 gas inline (saturating branch 287). Fuzz: never exceeds the bounds; exact-ceiling reference.
 
