@@ -2,9 +2,10 @@
 
 Status: F1, owner decisions of 2026-12-03 (relayed by the integrator). Role ids: `src/interfaces/Roles.sol` (frozen).
 Access control: **plain OpenZeppelin `AccessControl`** on every contract (`AccessControlEnumerable` on the oracle,
-for the signer count). No `AccessControlDefaultAdminRules`; no change to lanes A–D code.
-Tests: `test/unit/Roles.t.sol`, helper `test/utils/RoleMatrix.sol`. Open interface questions:
-`design/changes/F1.md` (guardian relax provenance, immediate keeper revocation).
+for the signer count). No `AccessControlDefaultAdminRules`; no lane F change to lanes A–D code (the hook's guardian
+relax branch is lane D's, in D5). Tests: `test/unit/Roles.t.sol`, helper `test/utils/RoleMatrix.sol`. Interface
+change (approved 2026-12-03, re-tag after the merge): `design/changes/F1.md` (guardian relax provenance and `setBy`,
+`enterExit` multisig-only, revoke-only keeper revocation).
 
 ## 1. Holders
 
@@ -43,8 +44,8 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 |---|---|---|
 | `registerStrategyManager` | A | once, before init |
 | `setOracle`, `setTrigger`, `setRiskEngine`, `setConfig` | A | bounds in code (D5) |
-| `setMaxMultiplier` | A: any in [1e18, 2e18]; G: only ≤ current | `CuratedHook__NotRiskReducing` |
-| `setSurchargePaused` | A: both; G: `true` only | `CuratedHook__NotRiskReducing` |
+| `setMaxMultiplier` | A: any in [1e18, 2e18]; G: only ≤ current **until D5**; after D5 (H-a, approved) any in [1e18, 2e18] (the Guardian contract enforces provenance) | `CuratedHook__NotRiskReducing` until D5 |
+| `setSurchargePaused` | A: both; G: `true` only **until D5**; after D5 both (relax only through the Guardian's provenance rules) | `CuratedHook__NotRiskReducing` until D5 |
 | `beforeInitialize` (via PoolManager) | A (sender) | one pool, full key match (T25) |
 | `grantRole` / `revokeRole` (any role) | A | — |
 
@@ -83,7 +84,7 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `setFallbackActive(true)`, `setExitMode(true)` | G (the Guardian contract) | tighten |
 | `setFallbackActive(false)`, `setExitMode(false)` | A; G only as decided in `design/changes/F1.md` | relax |
 | `setVenueDepositAddress`, `setMaxMarginTransfer`, `setRangeConfig`, `setSwapAdapter`, `setLendingAdapter` | A | bounds in code |
-| `revokeKeeper(keeper)` (**proposed**, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
+| `revokeKeeper(keeper)` (approved, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
 
 ### CuratedVault (E, interface)
 
@@ -94,7 +95,7 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `setDepositsPaused(true)` | G (the Guardian contract) | tighten |
 | `setDepositsPaused(false)` | A; G only as decided in `design/changes/F1.md` | relax |
 | `setDepositCap`, `setBufferTargetBps`, `setMaxQueueDelay` | A | bounds in code |
-| `revokeKeeper(keeper)` (**proposed**, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
+| `revokeKeeper(keeper)` (approved, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
 
 ### HedgeReporter (E, interface)
 
@@ -114,7 +115,7 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `enterExit` | **G (multisig) only, never M** (owner, 2026-12-03: the "withdrawal pause" of the decision is exit mode; withdrawals stay open in exit mode, ARCHITECTURE §11) | strategy `setExitMode(true)` + vault `setDepositsPaused(true)` |
 | `relaxSurcharge`, `deactivateFallback`, `unpauseDeposits`, `leaveExit` | A always; **G (multisig) when every step being cleared was set by M** (§3) | the inverse target call |
 | `setReducedMultiplier` | A | — |
-| `revokeKeeper(keeper, reason)` (**proposed**, `design/changes/F1.md` §3) | G (multisig) only, never M | strategy + vault `revokeKeeper(keeper)` |
+| `revokeKeeper(keeper, reason)` (approved, `design/changes/F1.md` §3) | G (multisig) only, never M | strategy + vault `revokeKeeper(keeper)` |
 
 ## 3. Tighten and relax (owner, 2026-12-03)
 
@@ -129,8 +130,10 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 4. **Exit mode** (the decision's "withdrawal pause"; owner, 2026-12-03): only the multisig may enter it; the monitor
    may set `surchargeMode`, `fallbackActive` and `depositsPaused` only. Withdrawals stay open in exit mode. Since only
    the multisig sets `exitMode`, leaving it always needs the timelock.
-5. This changes IGuardian's NatSpec ("RELAX: timelock only") and BACKLOG F3; the proposal, including what the targets
-   must accept from the Guardian contract to relax, is `design/changes/F1.md`. Implementation: F3/F4.
+5. **Re-assertion: no special case.** Tightening an already-set flag reverts `Guardian__AlreadySet` for everyone;
+   provenance never changes on a re-assertion, so the multisig cannot "lock" a monitor-set flag.
+6. Approved 2026-12-03 as `design/changes/F1.md` (IGuardian NatSpec + `setBy(uint8)` view; targets accept relaxing
+   from the Guardian contract; hook branch H-a lands in D5). Implementation: F3/F4, E, D5.
 
 Tests F3/F4 must have (names expected):
 
@@ -141,7 +144,8 @@ Tests F3/F4 must have (names expected):
 | `test_monitorCannotRelax` | every relax function reverts for M |
 | `test_monitorCannotEnterExit` | `enterExit` reverts for M; no flag or target changes |
 | `test_surchargeSteps_provenancePerStep` | M → REDUCED, G → OFF: G cannot go below OFF→REDUCED; after A relaxes to REDUCED, G may clear to NORMAL |
-| `test_multisigReassertsMonitorFlag_becomesMultisigSet` | see `design/changes/F1.md` §2 rule 4 |
+| `test_reassertSetFlag_revertsAlreadySet_forEveryone` | monitor or multisig re-asserting a set flag reverts; `setBy` unchanged |
+| `test_setBy_tracksProvenance`, `test_setBy_invalidFlag_reverts` | `setBy` per flag id; `Guardian__InvalidFlag` |
 | `test_eachFlag_appliesOnlyItsAction`, `test_flagsIndependent` | T21 (existing names) |
 | `testFuzz_multisigCannotGrantKeeper_anyRoute` | §4: the multisig (directly and through every Guardian function) never adds a `KEEPER_ROLE` holder on strategy or vault (RoleMatrix replay) |
 | `test_revokeKeeper_multisig_revokesOnStrategyAndVault`, `test_revokeKeeper_monitor_reverts` | §4; full list in `design/changes/F1.md` §3.4 |
@@ -180,17 +184,16 @@ bounds and only after its delay.
   revoke a keeper address without the timelock delay; granting `KEEPER_ROLE` stays with the timelock, and no route
   lets the multisig (or the Guardian contract) grant it. **Plain `AccessControl` cannot express it today:** the admin
   of `KEEPER_ROLE` is `DEFAULT_ADMIN_ROLE` = the timelock, the multisig holds no role on the strategy or vault, and
-  making GUARDIAN_ROLE the role admin would also let it grant. Proposal (`design/changes/F1.md` §3, recommendation
-  R-a, awaiting approval and re-tag): `IGuardian.revokeKeeper(keeper, reason)` (GUARDIAN_ROLE on the Guardian only,
+  making GUARDIAN_ROLE the role admin would also let it grant. Approved (`design/changes/F1.md` §3, R-a, 2026-12-03): `IGuardian.revokeKeeper(keeper, reason)` (GUARDIAN_ROLE on the Guardian only,
   not the monitor) calls `revokeKeeper(keeper)` on the strategy and the vault, which only the Guardian contract
   (GUARDIAN_ROLE) may call and which can only revoke `KEEPER_ROLE`. `getRoleAdmin(KEEPER_ROLE)` stays 0x00.
-  Until it is approved and built (E, F3), revocation waits for the timelock delay (F2 sizes it); the stop-gap is the
-  guardian flags (fallback / exit) and the keeper bounds above.
+  Until E and F3 build it, revocation waits for the timelock delay (F2 sizes it); the stop-gap is the guardian flags
+  (fallback / exit) and the keeper bounds above.
 
 | Path | Revoke KEEPER_ROLE | Grant KEEPER_ROLE |
 |---|---|---|
 | Timelock: `revokeRole` / `grantRole` on strategy, vault | yes (after the delay) | yes (after the delay) |
-| Multisig → `Guardian.revokeKeeper` → strategy/vault `revokeKeeper` (proposed) | yes, at once | **no route** |
+| Multisig → `Guardian.revokeKeeper` → strategy/vault `revokeKeeper` | yes, at once | **no route** |
 | Monitor | no | no |
 | Guardian contract calling `grantRole` on a target | — | reverts (`AccessControlUnauthorizedAccount(guardian, 0x00)`) |
 
