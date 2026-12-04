@@ -47,9 +47,7 @@ export function useGuardedWrite() {
 
     setChecking(true);
     try {
-      if (!(await ensureChain())) {
-        throw new Error("Switch MetaMask to Unichain Sepolia to continue.");
-      }
+      await ensureChain();
       const call = { ...params, account: address } as unknown as Parameters<typeof client.simulateContract>[0];
       try {
         await client.simulateContract(call);

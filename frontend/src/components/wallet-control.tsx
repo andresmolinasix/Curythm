@@ -2,9 +2,10 @@
 
 import { ChevronDown, Copy, ExternalLink, LoaderCircle, LogOut, Wallet } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useAccount, useBalance, useConnect, useConnectors, useDisconnect, useSwitchChain } from "wagmi";
+import { useAccount, useBalance, useConnect, useConnectors, useDisconnect } from "wagmi";
 import { Button } from "@/components/ui";
 import { unichainSepolia } from "@/lib/protocol/chain";
+import { useEnsureUnichainSepolia } from "@/lib/protocol/useEnsureChain";
 import { formatAddress, formatEth } from "@/lib/protocol/format";
 import { cn, errorMessage } from "@/lib/utils";
 import { METAMASK_EXTENSION_ID } from "@/lib/wagmi";
@@ -47,7 +48,7 @@ export function WalletControl({ className, block = false }: { className?: string
   const connectors = useConnectors();
   const { connectAsync } = useConnect();
   const { disconnect } = useDisconnect();
-  const { switchChainAsync } = useSwitchChain();
+  const ensureChain = useEnsureUnichainSepolia();
   const { data: balance } = useBalance({
     address,
     chainId: unichainSepolia.id,
@@ -63,7 +64,7 @@ export function WalletControl({ className, block = false }: { className?: string
   /** Adds Unichain Sepolia to MetaMask if it's missing, then switches to it. */
   const ensureNetwork = async () => {
     setStep("network");
-    await switchChainAsync({ chainId: unichainSepolia.id });
+    await ensureChain();
   };
 
   const run = async (task: () => Promise<void>) => {
@@ -139,7 +140,7 @@ export function WalletControl({ className, block = false }: { className?: string
           disabled={busy}
         >
           {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-          {busy ? busyLabel : "Switch to Unichain Sepolia"}
+          {busy ? busyLabel : `Switch to ${unichainSepolia.name}`}
         </Button>
         {failureNote}
       </div>
