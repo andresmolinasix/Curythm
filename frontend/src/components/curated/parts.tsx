@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { Check, FlaskConical, ShieldAlert } from "lucide-react";
+import { Check, FlaskConical } from "lucide-react";
 import { Panel } from "@/components/ui";
 import { IS_FIXTURE } from "@/lib/curated/addresses";
 import { ALERT, alertText, formatInt, formatShares, formatSignedEth, formatSignedUsdc } from "@/lib/curated/math";
@@ -102,23 +102,6 @@ export function Step({
       </div>
       {status ? <div className="mt-2 pl-9 empty:hidden">{status}</div> : null}
     </li>
-  );
-}
-
-/** The NAV guard tripped: NAV-priced actions pause until the oracle and the pool agree again. Not an error. */
-export function GuardNotice({ what }: { what: string }) {
-  return (
-    <div role="status" className="rise flex items-start gap-3 rounded-2xl border border-partial/40 bg-partial/10 px-5 py-4">
-      <ShieldAlert className="mt-0.5 size-5 shrink-0 text-partial" />
-      <div>
-        <p className="text-sm font-medium text-partial">Paused by the price safety guard</p>
-        <p className="mt-1 text-sm leading-relaxed text-muted">
-          The oracle price is stale, an oracle update is held by the change bound, or the pool price is too far from
-          the oracle, so the vault can&apos;t value its holdings right now. {what} It resumes on its own once the next oracle update brings the two prices back together; your
-          shares are unaffected.
-        </p>
-      </div>
-    </div>
   );
 }
 

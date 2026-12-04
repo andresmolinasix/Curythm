@@ -1,7 +1,7 @@
 "use client";
 
 import { DemoControls } from "@/components/curated/demo-controls";
-import { ActivityList, GuardNotice, SourceNote } from "@/components/curated/parts";
+import { ActivityList, SourceNote } from "@/components/curated/parts";
 import { PriceScale } from "@/components/curated/price-scale";
 import { ScenarioPanel } from "@/components/curated/scenario-panel";
 import { PageHeader, Panel, Row, Stat } from "@/components/ui";
@@ -99,8 +99,6 @@ export function StrategyScreen() {
       />
 
       <ScenarioPanel />
-
-      {guard ? <GuardNotice what="NAV and the re-centre check aren't shown." /> : null}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         {/* NAV */}

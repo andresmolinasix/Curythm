@@ -6,7 +6,7 @@ import { useState } from "react";
 import { formatUnits, parseUnits, type Abi } from "viem";
 import { useAccount } from "wagmi";
 import { DemoControls } from "@/components/curated/demo-controls";
-import { ActivityList, AmountField, GuardNotice, SourceNote, Step } from "@/components/curated/parts";
+import { ActivityList, AmountField, SourceNote, Step } from "@/components/curated/parts";
 import { TxStatus } from "@/components/tx-status";
 import { Button, PageHeader, Panel, Row, Stat } from "@/components/ui";
 import { WalletControl } from "@/components/wallet-control";
@@ -143,7 +143,6 @@ export function VaultScreen() {
         actions={<SourceNote />}
       />
 
-      {guard ? <GuardNotice what="Deposits and redemptions are paused, and NAV isn't shown." /> : null}
       {vault.status === "error" && !IS_FIXTURE ? (
         <p className="rounded-2xl border border-lapsed/40 bg-lapsed/10 px-5 py-4 text-sm text-lapsed">
           Can&apos;t read the vault. Check the NEXT_PUBLIC_CURATED_* addresses and the network.
