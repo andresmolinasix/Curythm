@@ -252,11 +252,14 @@ class Demo:
               f"{usd(rs[4])} / ordinary {usd(rs[5])} USDC | range [{pos[0]}, {pos[1]}] | hedge {rs[10] / 1e18:+.4f} ETH")
 
     # ------------------------------------------------------------------ phases
-    def setup(self) -> None:
-        print("\n== 0. Setup: deposit and deploy into the pool ==")
+    def approvals(self) -> None:
+        """USDC approvals for the vault and the swap router; runs before any phase (a fresh deploy has none)."""
         for spender in (self.vault.address, self.router.address):
             if self.usdc.functions.allowance(self.me.address, spender).call() < 2**128:
                 self.send(self.usdc.functions.approve(spender, 2**256 - 1), label="approve")
+
+    def setup(self) -> None:
+        print("\n== 0. Setup: deposit and deploy into the pool ==")
         pos = self.sm.functions.activePosition().call()
         if pos[2] > 0:
             print("   strategy already has a position")
@@ -352,6 +355,7 @@ def main() -> int:
     d = Demo(load_env(a.env), a.pace)
     print(f"Curated Liquidity: volatility scenario on chain {d.w3.eth.chain_id} "
           f"({'Anvil, time skipped' if d.anvil else 'live network, real time'})")
+    d.approvals()
     for ph in a.phases.split(","):
         getattr(d, ph.strip())()
     print("\nScenario complete.")
