@@ -1,6 +1,6 @@
 # E2-size: StrategyManager vs the EIP-170 code-size limit (design note)
 
-Status: **proposal, for the integrator / owner.** No interface change is requested: every option below except B keeps `IStrategyManager` (v1-frozen) as it is.
+Status: **decided: option A (integrator ANSWER, 2026-12-03).** External libraries over one shared state struct. Custody, `unlockCallback`, the liquidity path and NAV stay inline in StrategyManager. The E1 state refactor is E2's first commit, together with the size test (runtime ≤ 23,500 B). There is no interface change (`IStrategyManager` v1-frozen as is), so no escalation was needed.
 
 ## Measurements (`forge build --sizes`, default profile, 2026-12-03)
 
@@ -57,4 +57,4 @@ Projected size: StrategyManager ≈ 14–17 KB, each library < 10 KB.
 
 **Option A.** E2 starts with the refactor commit: the state struct plus `RecentreLib`, `StrategyMath` already exists. E4, E5/E7 and E6 each add their library in their own task. Each task report gives `forge build --sizes`, and a size test (`test_size_strategyManagerUnderLimit`, `vm.getDeployedCode` length ≤ 23,500) keeps the margin enforced in CI. No new task is needed; the refactor goes into E2's scope (≈ 0.5 day).
 
-Decision needed (integrator, or the owner if it goes to escalation): A vs B. Choosing B needs an interface change.
+Decision (integrator ANSWER, 2026-12-03): **A**. B was not chosen, so no interface change is needed.
