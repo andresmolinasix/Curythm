@@ -5,11 +5,13 @@ import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol"
 
 import {CuratedTimelock} from "../../src/CuratedTimelock.sol";
 import {StrategyManager} from "../../src/StrategyManager.sol";
-import {RangeConfig} from "../../src/interfaces/CuratedTypes.sol";
+import {RangeConfig, RecentreParams} from "../../src/interfaces/CuratedTypes.sol";
 import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
+import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
 import {Roles} from "../../src/interfaces/Roles.sol";
 
 import {MockGuardian} from "../mocks/MockGuardian.sol";
+import {MockSwapAdapter} from "../mocks/MockSwapAdapter.sol";
 import {RoleMatrix} from "../utils/RoleMatrix.sol";
 import {StrategyManagerFixtures, VaultStub} from "../utils/StrategyManagerFixtures.sol";
 import {TimelockOps} from "../utils/TimelockOps.sol";
@@ -103,6 +105,45 @@ contract StrategyManagerRolesTest is StrategyManagerFixtures, RoleMatrix, Timelo
             abi.encodeCall(StrategyManager.bindVault, (v)),
             abi.encodeWithSelector(StrategyManager.StrategyManager__VaultAlreadyBound.selector)
         );
+    }
+
+    // ================================================================== E2 setters (timelock)
+
+    /// @notice `setSwapAdapter` and `setMinRecentreInterval` through the timelock, bounds enforced; nobody else.
+    function test_e2Setters_viaTimelockOnly() public {
+        address a = address(new MockSwapAdapter());
+        tlRun(address(sm), abi.encodeCall(IStrategyManager.setSwapAdapter, (ISwapAdapter(a))));
+        assertEq(address(sm.swapAdapter()), a);
+        tlRun(address(sm), abi.encodeCall(StrategyManager.setMinRecentreInterval, (60)));
+        assertEq(sm.minRecentreInterval(), 60);
+        tlRunExpectRevert(
+            address(sm),
+            abi.encodeCall(StrategyManager.setMinRecentreInterval, (1 hours + 1)),
+            abi.encodeWithSelector(IStrategyManager.StrategyManager__ParameterOutOfBounds.selector)
+        );
+
+        address[5] memory callers = [deployer, address(guardianContract), keeper, govMultisig, alice];
+        for (uint256 i; i < callers.length; ++i) {
+            assertCallUnauthorized(
+                address(sm), abi.encodeCall(IStrategyManager.setSwapAdapter, (ISwapAdapter(a))), callers[i], ADMIN_ROLE
+            );
+            assertCallUnauthorized(
+                address(sm), abi.encodeCall(StrategyManager.setMinRecentreInterval, (120)), callers[i], ADMIN_ROLE
+            );
+        }
+    }
+
+    /// @notice `recentre` is KEEPER_ROLE only (not the timelock, the Guardian or anyone else); `pokeEdge` is open.
+    function test_recentre_keeperOnly_pokeEdgeOpen() public {
+        RecentreParams memory rp = RecentreParams({minAmountOut: 0, swapData: "", deadline: block.timestamp});
+        address[5] memory callers = [address(tl), deployer, address(guardianContract), govMultisig, alice];
+        for (uint256 i; i < callers.length; ++i) {
+            assertCallUnauthorized(
+                address(sm), abi.encodeCall(IStrategyManager.recentre, (rp)), callers[i], Roles.KEEPER_ROLE
+            );
+        }
+        vm.prank(alice);
+        sm.pokeEdge();
     }
 
     // ================================================================== revokeKeeper (GUARDIAN_ROLE, revoke only)

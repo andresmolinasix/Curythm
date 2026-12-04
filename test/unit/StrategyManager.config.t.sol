@@ -11,7 +11,6 @@ import {RECENTRE_METHOD_B, RangeConfig, RecentreParams} from "../../src/interfac
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {ILendingAdapter} from "../../src/interfaces/ILendingAdapter.sol";
 import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
-import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
 
 import {StrategyManagerFixtures, VaultStub} from "../utils/StrategyManagerFixtures.sol";
 
@@ -97,43 +96,49 @@ contract StrategyManagerConfigTest is StrategyManagerFixtures {
         assertEq(keccak256(abi.encode(sm.rangeConfig())), keccak256(abi.encode(c)));
     }
 
+    /// @notice E2 bounds (provisional until I3): widths [100, 2000], edgeBuffer ≤ half the narrower width,
+    ///         edgeDwell ≤ 1 h, method A or B, slippage [5, 200].
     function test_setRangeConfig_otherBounds() public {
         RangeConfig memory c;
 
         c = defaultRangeConfig();
-        c.widthBelowBps = 50;
-        c.edgeBufferBps = 49;
+        c.widthBelowBps = 100;
+        c.edgeBufferBps = 50;
         sm.setRangeConfig(c);
-        c.widthBelowBps = 49;
+        c.widthBelowBps = 99;
         c.edgeBufferBps = 0;
         _expectBadConfig(c);
 
         c = defaultRangeConfig();
-        c.widthAboveBps = 5000;
+        c.widthAboveBps = 2000;
         sm.setRangeConfig(c);
-        c.widthAboveBps = 5001;
+        c.widthAboveBps = 2001;
         _expectBadConfig(c);
 
         c = defaultRangeConfig();
-        c.widthBelowBps = 5001;
+        c.widthBelowBps = 2001;
         _expectBadConfig(c);
 
         c = defaultRangeConfig();
-        c.widthAboveBps = 49;
+        c.widthAboveBps = 99;
         c.edgeBufferBps = 0;
         _expectBadConfig(c);
 
-        // edge buffer must sit inside both band halves
+        // edge buffer ≤ half the narrower width (430 above → 215)
         c = defaultRangeConfig();
-        c.edgeBufferBps = 429;
+        c.edgeBufferBps = 215;
         sm.setRangeConfig(c);
-        c.edgeBufferBps = 430;
+        c.edgeBufferBps = 216;
         _expectBadConfig(c);
+        c.edgeBufferBps = 0;
+        sm.setRangeConfig(c);
 
         c = defaultRangeConfig();
-        c.edgeDwell = 1 days;
+        c.edgeDwell = 1 hours;
         sm.setRangeConfig(c);
-        c.edgeDwell = 1 days + 1;
+        c.edgeDwell = 0;
+        sm.setRangeConfig(c);
+        c.edgeDwell = 1 hours + 1;
         _expectBadConfig(c);
 
         c = defaultRangeConfig();
@@ -141,13 +146,13 @@ contract StrategyManagerConfigTest is StrategyManagerFixtures {
         _expectBadConfig(c);
 
         c = defaultRangeConfig();
-        c.maxSlippageBps = 1;
+        c.maxSlippageBps = 5;
         sm.setRangeConfig(c);
-        c.maxSlippageBps = 500;
+        c.maxSlippageBps = 200;
         sm.setRangeConfig(c);
-        c.maxSlippageBps = 0;
+        c.maxSlippageBps = 4;
         _expectBadConfig(c);
-        c.maxSlippageBps = 501;
+        c.maxSlippageBps = 201;
         _expectBadConfig(c);
     }
 
@@ -234,24 +239,19 @@ contract StrategyManagerConfigTest is StrategyManagerFixtures {
     /// @notice Every function owned by a later task reverts `StrategyManager__NotImplemented()` (list in changes/E1.md).
     function test_stubs_revertNotImplemented() public {
         RecentreParams memory rp;
-        bytes[] memory calls = new bytes[](17);
-        calls[0] = abi.encodeCall(IStrategyManager.shouldRecentre, ());
-        calls[1] = abi.encodeCall(IStrategyManager.targetRange, ());
-        calls[2] = abi.encodeCall(IStrategyManager.recentre, (rp));
-        calls[3] = abi.encodeCall(IStrategyManager.pokeEdge, ());
-        calls[4] = abi.encodeCall(IStrategyManager.deployIdle, (rp));
-        calls[5] = abi.encodeCall(IStrategyManager.reducePosition, (1, rp));
-        calls[6] = abi.encodeCall(IStrategyManager.pull, ());
-        calls[7] = abi.encodeCall(IStrategyManager.restore, (rp));
-        calls[8] = abi.encodeCall(IStrategyManager.sendMarginToVenue, (1));
-        calls[9] = abi.encodeCall(IStrategyManager.returnMarginFromVenue, (1));
-        calls[10] = abi.encodeCall(IStrategyManager.setFallbackActive, (true));
-        calls[11] = abi.encodeCall(IStrategyManager.setFallbackActive, (false));
-        calls[12] = abi.encodeCall(IStrategyManager.setExitMode, (true));
-        calls[13] = abi.encodeCall(IStrategyManager.setVenueDepositAddress, (alice));
-        calls[14] = abi.encodeCall(IStrategyManager.setMaxMarginTransfer, (1));
-        calls[15] = abi.encodeCall(IStrategyManager.setSwapAdapter, (ISwapAdapter(alice)));
-        calls[16] = abi.encodeCall(IStrategyManager.setLendingAdapter, (ILendingAdapter(alice), false));
+        bytes[] memory calls = new bytes[](12);
+        calls[0] = abi.encodeCall(IStrategyManager.deployIdle, (rp));
+        calls[1] = abi.encodeCall(IStrategyManager.reducePosition, (1, rp));
+        calls[2] = abi.encodeCall(IStrategyManager.pull, ());
+        calls[3] = abi.encodeCall(IStrategyManager.restore, (rp));
+        calls[4] = abi.encodeCall(IStrategyManager.sendMarginToVenue, (1));
+        calls[5] = abi.encodeCall(IStrategyManager.returnMarginFromVenue, (1));
+        calls[6] = abi.encodeCall(IStrategyManager.setFallbackActive, (true));
+        calls[7] = abi.encodeCall(IStrategyManager.setFallbackActive, (false));
+        calls[8] = abi.encodeCall(IStrategyManager.setExitMode, (true));
+        calls[9] = abi.encodeCall(IStrategyManager.setVenueDepositAddress, (alice));
+        calls[10] = abi.encodeCall(IStrategyManager.setMaxMarginTransfer, (1));
+        calls[11] = abi.encodeCall(IStrategyManager.setLendingAdapter, (ILendingAdapter(alice), false));
         for (uint256 i; i < calls.length; ++i) {
             (bool ok, bytes memory ret) = address(sm).call(calls[i]);
             assertFalse(ok, "stub must revert");

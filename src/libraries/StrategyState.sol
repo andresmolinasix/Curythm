@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {Position, RangeConfig} from "../interfaces/CuratedTypes.sol";
+import {ISwapAdapter} from "../interfaces/ISwapAdapter.sol";
 
 /// @title StrategyState — the StrategyManager's mutable state, in one struct
 /// @notice StrategyManager keeps one `StrategyState` in storage. Its feature libraries (E2 `RecentreLib`, E4, E6; see
@@ -19,4 +20,13 @@ struct StrategyState {
     uint256 idleEth;
     /// @dev Idle USDC (1e6), internal accounting, including the withdrawal buffer.
     uint256 idleUsdc;
+    // ---- E2 (RangePolicy)
+    /// @dev External venue for Method A's imbalance swap (timelock `setSwapAdapter`).
+    ISwapAdapter swapAdapter;
+    /// @dev Edge-dwell timer start (`pokeEdge`); 0 = not running.
+    uint64 edgeSince;
+    /// @dev Minimum seconds between re-centres (timelock, [60 s, 1 h]).
+    uint32 minRecentreInterval;
+    /// @dev Timestamp of the last re-centre; 0 = none yet.
+    uint64 lastRecentre;
 }

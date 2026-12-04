@@ -10,15 +10,20 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
-import {Position} from "../../src/interfaces/CuratedTypes.sol";
+import {Position, RecentreParams} from "../../src/interfaces/CuratedTypes.sol";
+import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
+import {Roles} from "../../src/interfaces/Roles.sol";
 
 import {MockPriceOracle} from "../mocks/MockPriceOracle.sol";
+import {MockSwapAdapter} from "../mocks/MockSwapAdapter.sol";
 import {StrategyManagerFixtures} from "../utils/StrategyManagerFixtures.sol";
 import {StrategyManagerHarness} from "../utils/StrategyManagerHarness.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 /// @dev Drives the strategy through adds, removes, vault deposits/withdrawals, third-party swaps, oracle moves and
-///      direct token donations. Reverting actions (guard, bounds) are allowed (fail_on_revert = false).
+///      direct token donations; E2 adds keeper re-centres (oracle jumps up to ±30 %, external swaps at the oracle
+///      price through a MockSwapAdapter) and `pokeEdge`. Reverting actions (guard, bounds, interval) are allowed
+///      (fail_on_revert = false).
 contract StrategyManagerHandler is Test {
     using StateLibrary for IPoolManager;
 
@@ -34,6 +39,13 @@ contract StrategyManagerHandler is Test {
 
     uint256 public donatedUsdc;
     uint256 public donatedEth;
+
+    MockSwapAdapter public adapter;
+    address public keeper;
+    uint256 public recentres;
+    /// @dev Smallest gap seen between two successful re-centres (type(uint256).max until two happened).
+    uint256 public minGapSeen = type(uint256).max;
+    uint256 internal _lastRecentreAt;
 
     constructor(
         StrategyManagerHarness sm_,
@@ -55,6 +67,13 @@ contract StrategyManagerHandler is Test {
         upper = upper_;
         _key = sm_.poolKey();
         usdc.approve(address(router), type(uint256).max);
+    }
+
+    /// @notice E2 wiring (called once by the test after the role grant; later calls are no-ops).
+    function wireRecentre(MockSwapAdapter adapter_, address keeper_) external {
+        if (address(adapter) != address(0)) return; // one-shot: the fuzzer may call it too
+        adapter = adapter_;
+        keeper = keeper_;
     }
 
     receive() external payable {}
@@ -120,6 +139,32 @@ contract StrategyManagerHandler is Test {
         oracle.setSqrtPrice(_sqrtFromPrice(p));
     }
 
+    /// @notice E2: the oracle jumps by up to ±30 % (often out of band), the venue quotes the oracle price, the keeper
+    ///         re-centres after a random wait.
+    function recentre(int256 moveBps, uint256 waitSecs) external {
+        moveBps = bound(moveBps, -3000, 3000);
+        vm.warp(vm.getBlockTimestamp() + bound(waitSecs, 0, 2 hours));
+        (uint160 sp,,,) = manager.getSlot0(PoolId.wrap(PoolId.unwrap(sm.poolId())));
+        uint256 p = uint256(sp) * sp / (1 << 96) * 1e30 / (1 << 96);
+        p = p * uint256(10_000 + moveBps) / 10_000;
+        oracle.setPrice(p, vm.getBlockTimestamp());
+        oracle.setSqrtPrice(_sqrtFromPrice(p));
+        adapter.setRate(address(0), address(usdc), p / 1e12);
+        adapter.setRate(address(usdc), address(0), 1e48 / p);
+        vm.prank(keeper);
+        try sm.recentre(RecentreParams({minAmountOut: 0, swapData: "", deadline: vm.getBlockTimestamp()})) {
+            if (_lastRecentreAt != 0 && vm.getBlockTimestamp() - _lastRecentreAt < minGapSeen) {
+                minGapSeen = vm.getBlockTimestamp() - _lastRecentreAt;
+            }
+            _lastRecentreAt = vm.getBlockTimestamp();
+            ++recentres;
+        } catch {}
+    }
+
+    function pokeEdge() external {
+        try sm.pokeEdge() {} catch {}
+    }
+
     /// @notice Tokens sent straight to the strategy are not idle capital (USDC; ETH can't be sent, see receive()).
     function donateUsdc(uint256 amount) external {
         amount = bound(amount, 1, 1_000e6);
@@ -140,7 +185,7 @@ contract StrategyManagerHandler is Test {
     }
 }
 
-/// @notice E1 invariants (state accumulates in idle balances and the position):
+/// @notice E1 + E2 invariants (state accumulates in idle balances and the position):
 ///         1. Token balances == idle accounting (+ USDC donations, which are never counted).
 ///         2. The pool's record of the strategy position == `activePosition()`; an empty position has no range.
 ///         3. The RiskEngine mirror == the strategy's position and idle ETH after every change.
@@ -153,7 +198,33 @@ contract StrategyManagerInvariantTest is StrategyManagerFixtures {
         deployAll();
         handler = new StrategyManagerHandler(sm, manager, swapRouter, usdc, oracle, smVault, RANGE_LOWER, RANGE_UPPER);
         fundIdle(FUND_ETH, FUND_USDC);
+        adapter = new MockSwapAdapter();
+        vm.deal(address(adapter), 1_000_000 ether);
+        usdc.mint(address(adapter), 10_000_000_000e6);
+        sm.setSwapAdapter(ISwapAdapter(address(adapter)));
+        sm.grantRole(Roles.KEEPER_ROLE, keeper);
+        handler.wireRecentre(adapter, keeper);
         targetContract(address(handler));
+    }
+
+    MockSwapAdapter internal adapter;
+
+    /// @notice E2: the USDC approval to the venue is always reset to 0 after a swap.
+    function invariant_noStandingApproval() public view {
+        assertEq(usdc.allowance(address(sm), address(adapter)), 0);
+    }
+
+    /// @notice E2: two successful re-centres are never closer than the minimum interval (5 min default).
+    function invariant_recentresRespectMinInterval() public view {
+        uint256 gap = handler.minGapSeen();
+        if (gap != type(uint256).max) assertGe(gap, sm.minRecentreInterval());
+    }
+
+    /// @notice E2: after a re-centre the active range is tick-spacing aligned (the harness range is too).
+    function invariant_activeRangeAligned() public view {
+        Position memory p = sm.activePosition();
+        assertEq(p.tickLower % 60, 0);
+        assertEq(p.tickUpper % 60, 0);
     }
 
     function invariant_balancesMatchIdle() public view {
