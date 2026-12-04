@@ -16,8 +16,14 @@ import {CuratedHookFixtures} from "./CuratedHookFixtures.sol";
 import {HeldOracleDouble} from "./HeldOracleDouble.sol";
 import {StrategyManagerHarness} from "./StrategyManagerHarness.sol";
 
-/// @notice A code-bearing address standing in for the CuratedVault (E5) in `bindVault`.
-contract VaultStub {}
+/// @notice A code-bearing address standing in for the CuratedVault (E5) in `bindVault`; exposes `bufferTargetBps`.
+contract VaultStub {
+    uint256 public bufferTargetBps = 1500;
+
+    function setBufferTargetBps(uint256 bps) external {
+        bufferTargetBps = bps;
+    }
+}
 
 /// @title StrategyManagerFixtures — the real CuratedHook and PoolManager with the E1 StrategyManager registered
 /// @notice Deploys the hook stack (mock trigger and RiskEngine, HeldOracleDouble as the oracle), the
@@ -75,6 +81,12 @@ abstract contract StrategyManagerFixtures is CuratedHookFixtures {
         smVault = address(new VaultStub());
         vm.label(smVault, "Vault");
         sm.bindVault(smVault);
+    }
+
+    /// @notice Everything with the pool and the oracle both at `priceWad` (USDC per ETH, 1e18).
+    function deployAtPrice(uint256 priceWad) internal {
+        deployWithPoolAt(priceToSqrtPriceX96(priceWad));
+        setOraclePrice(priceWad);
     }
 
     // ------------------------------------------------------------------ helpers

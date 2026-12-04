@@ -7,6 +7,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FixedPoint128} from "@uniswap/v4-core/src/libraries/FixedPoint128.sol";
@@ -18,9 +19,11 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 
 import {
+    HedgeIntent,
     NavBreakdown,
     OracleState,
     Position,
@@ -31,6 +34,7 @@ import {
     WAD
 } from "./interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "./interfaces/ICuratedHook.sol";
+import {ICuratedVault} from "./interfaces/ICuratedVault.sol";
 import {ILendingAdapter} from "./interfaces/ILendingAdapter.sol";
 import {IPriceOracle} from "./interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
@@ -97,7 +101,7 @@ interface IHeldOracle {
 ///      the in-range position, which is only the strategy's: it raises NAV at once, for the holders at that moment.
 ///      E5's `test_donate_cannotSkewNavPerShare` builds on this: a donation only adds value to existing shares, and
 ///      the 10 bps deposit/withdraw haircut is what prices a deposit-before / withdraw-after round trip around it.
-contract StrategyManager is IStrategyManager, AccessControl {
+contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
     using SafeCast for int256;
@@ -127,6 +131,10 @@ contract StrategyManager is IStrategyManager, AccessControl {
     uint256 public constant MAX_SLIPPAGE_BPS = 500;
 
     uint256 internal constant BPS = 10_000;
+    /// @notice Buffer target used when no vault is bound (ARCHITECTURE §9: 15 % of NAV).
+    uint256 public constant DEFAULT_BUFFER_TARGET_BPS = 1500;
+    /// @dev Reference liquidity for the ETH/USDC split of a range (precision only).
+    uint128 internal constant SPLIT_REF_LIQUIDITY = 1e24;
     /// @dev ETH wei × price (USDC per ETH, 1e18) / 1e30 = USDC (1e6).
     uint256 internal constant ETH_VALUE_DIVISOR = 1e30;
 
@@ -146,8 +154,14 @@ contract StrategyManager is IStrategyManager, AccessControl {
     error StrategyManager__InsufficientIdleEth(uint256 requested, uint256 available);
     /// @notice `onDeposit` was called before the vault transferred the USDC.
     error StrategyManager__DepositNotReceived(uint256 assets, uint256 unaccounted);
-    /// @notice Native ETH from anyone but the PoolManager.
+    /// @notice Native ETH from anyone but the PoolManager or the swap adapter.
     error StrategyManager__UnexpectedEth(address sender);
+    /// @notice `deployIdle` with no idle USDC above the buffer target.
+    error StrategyManager__NothingToDeploy(uint256 idleUsdc, uint256 bufferTarget);
+    /// @notice A swap is needed but no swap adapter is set.
+    error StrategyManager__SwapAdapterNotSet();
+    /// @notice `deployIdle` into an active band the oracle price has left: re-centre first.
+    error StrategyManager__RecentreFirst();
 
     // ------------------------------------------------------------------ events (contract-local)
 
@@ -164,6 +178,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     // ------------------------------------------------------------------ storage
 
     address internal _vault;
+    ISwapAdapter internal _swapAdapter;
     Position internal _position;
     RangeConfig internal _rangeConfig;
     uint256 internal _idleEth;
@@ -203,7 +218,9 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     /// @notice Accepts native ETH from the PoolManager only (`take` on removals).
     receive() external payable {
-        if (msg.sender != address(poolManager)) revert StrategyManager__UnexpectedEth(msg.sender);
+        if (msg.sender != address(poolManager) && msg.sender != address(_swapAdapter)) {
+            revert StrategyManager__UnexpectedEth(msg.sender);
+        }
     }
 
     // ================================================================== views
@@ -237,8 +254,8 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @inheritdoc IStrategyManager
     /// @dev The views from `swapAdapter` to `marginReturned` return their v1 defaults (unset / false / 0) until the
     ///      task that adds the state lands (E2 adapter, E4 fallback/pull/exit, E6 margin); lending stays off in v1.
-    function swapAdapter() external pure returns (ISwapAdapter) {
-        return ISwapAdapter(address(0));
+    function swapAdapter() external view returns (ISwapAdapter) {
+        return _swapAdapter;
     }
 
     /// @inheritdoc IStrategyManager
@@ -315,23 +332,53 @@ contract StrategyManager is IStrategyManager, AccessControl {
     }
 
     /// @inheritdoc IStrategyManager
-    /// @dev E2.
-    function shouldRecentre() external pure returns (bool, uint8) {
-        revert StrategyManager__NotImplemented();
+    /// @dev DEMO (E2-lite): reason 1 only (the oracle price is at or outside the active band); edge dwell (reason 2)
+    ///      comes with the full E2. No active position → (false, 0). Reverts like NAV on a stale or held oracle.
+    function shouldRecentre() public view returns (bool needed, uint8 reason) {
+        Position memory p = _position;
+        if (p.liquidity == 0) return (false, 0);
+        uint256 s = _checkedOracle().sqrtPriceX96;
+        if (s <= TickMath.getSqrtPriceAtTick(p.tickLower) || s >= TickMath.getSqrtPriceAtTick(p.tickUpper)) {
+            return (true, 1);
+        }
+        return (false, 0);
     }
 
     /// @inheritdoc IStrategyManager
-    /// @dev E2.
-    function targetRange() external pure returns (int24, int24) {
-        revert StrategyManager__NotImplemented();
+    /// @dev [floor(tick(P·(1 − widthBelow))), ceil(tick(P·(1 + widthAbove)))] at the oracle price, aligned to the tick
+    ///      spacing. √ factors are WAD; the band is at least as wide as configured.
+    function targetRange() public view returns (int24 tickLower, int24 tickUpper) {
+        return _targetRangeAt(_checkedOracle().sqrtPriceX96);
     }
 
     // ================================================================== keeper (later tasks)
 
     /// @inheritdoc IStrategyManager
-    /// @dev E2 (with the minimum interval between re-centres).
-    function recentre(RecentreParams calldata) external pure {
-        revert StrategyManager__NotImplemented();
+    /// @dev DEMO (E2-lite; minimum interval and edge dwell come with the full E2). KEEPER_ROLE. Removes all liquidity,
+    ///      swaps the imbalance of the removed capital through the swap adapter (min out = max(params.minAmountOut,
+    ///      oracle value × (1 − maxSlippageBps))), then in ONE unlock reprices the now-empty pool to the oracle
+    ///      sqrtPrice with a zero-liquidity price-limit swap (exact input 1 wei, no value moves; option (a), demo-
+    ///      approved, owner confirms) and re-adds the largest L at `targetRange()`. Idle capital (the buffer) is untouched.
+    function recentre(RecentreParams calldata params) external onlyRole(Roles.KEEPER_ROLE) nonReentrant {
+        if (block.timestamp > params.deadline) revert StrategyManager__DeadlineExpired();
+        (bool needed,) = shouldRecentre();
+        if (!needed) revert StrategyManager__RecentreNotNeeded();
+        Position memory old = _position;
+
+        BalanceDelta removed = _removeLiquidity(old.liquidity);
+        OracleState memory o = _checkedOracle();
+        (int24 tickLower, int24 tickUpper) = _targetRangeAt(o.sqrtPriceX96);
+        uint256 eth = int256(removed.amount0()).toUint256();
+        uint256 usdcAmt = int256(removed.amount1()).toUint256();
+        (uint256 swapIn, uint256 swapOut, uint256 ethAfter, uint256 usdcAfter) =
+            _rebalance(o, tickLower, tickUpper, eth, usdcAmt, params);
+
+        uint128 liquidity = _liquidityFor(o.sqrtPriceX96.toUint160(), tickLower, tickUpper, ethAfter, usdcAfter);
+        _addLiquidityRepriced(tickLower, tickUpper, liquidity, o);
+        emit Recentred(
+            old.tickLower, old.tickUpper, tickLower, tickUpper, liquidity, RECENTRE_METHOD_A, swapIn, swapOut
+        );
+        _raiseHedgeIntent(o.sqrtPriceX96.toUint160());
     }
 
     /// @inheritdoc IStrategyManager
@@ -341,9 +388,30 @@ contract StrategyManager is IStrategyManager, AccessControl {
     }
 
     /// @inheritdoc IStrategyManager
-    /// @dev E2/E7.
-    function deployIdle(RecentreParams calldata) external pure {
-        revert StrategyManager__NotImplemented();
+    /// @dev DEMO (E2-lite / E7). KEEPER_ROLE. Deploys idle USDC above the buffer target (`bufferTargetBps()` of the
+    ///      bound vault, or 1500 with no vault) × NAV: swaps the needed USDC → ETH through the adapter (oracle-bounded
+    ///      min out), then adds the largest L into the active range (or `targetRange()` when none) via the guarded
+    ///      `_addLiquidity`. Reverts `StrategyManager__RecentreFirst` if the active band has been left.
+    function deployIdle(RecentreParams calldata params) external onlyRole(Roles.KEEPER_ROLE) nonReentrant {
+        if (block.timestamp > params.deadline) revert StrategyManager__DeadlineExpired();
+        uint256 target = nav().total * _bufferTargetBps() / BPS;
+        uint256 idle = _idleUsdc;
+        if (idle <= target) revert StrategyManager__NothingToDeploy(idle, target);
+        (bool needed,) = shouldRecentre();
+        if (needed) revert StrategyManager__RecentreFirst();
+        uint256 usdcIn = idle - target;
+
+        OracleState memory o = _checkedOracle();
+        Position memory p = _position;
+        (int24 tickLower, int24 tickUpper) =
+            p.liquidity != 0 ? (p.tickLower, p.tickUpper) : _targetRangeAt(o.sqrtPriceX96);
+        (,, uint256 ethAfter, uint256 usdcAfter) = _rebalance(o, tickLower, tickUpper, 0, usdcIn, params);
+        uint256 ethBought = ethAfter;
+        uint128 liquidity = _liquidityFor(o.sqrtPriceX96.toUint160(), tickLower, tickUpper, ethAfter, usdcAfter);
+        if (liquidity == 0) revert StrategyManager__NothingToDeploy(idle, target);
+        _addLiquidity(tickLower, tickUpper, liquidity);
+        emit IdleDeployed(usdcIn, ethBought, liquidity);
+        _raiseHedgeIntent(o.sqrtPriceX96.toUint160());
     }
 
     /// @inheritdoc IStrategyManager
@@ -405,7 +473,10 @@ contract StrategyManager is IStrategyManager, AccessControl {
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert StrategyManager__NotPoolManager(msg.sender);
         if (!_unlocking) revert StrategyManager__UnexpectedUnlock();
-        (int24 tickLower, int24 tickUpper, int256 liquidityDelta) = abi.decode(data, (int24, int24, int256));
+        (int24 tickLower, int24 tickUpper, int256 liquidityDelta, uint160 repriceTo) =
+            abi.decode(data, (int24, int24, int256, uint160));
+        BalanceDelta swapDelta;
+        if (repriceTo != 0) swapDelta = _repriceEmptyPool(repriceTo);
         // forge-lint: disable-next-item(unused-return) — feesAccrued is already inside the caller delta.
         (BalanceDelta delta,) = poolManager.modifyLiquidity(
             _key(),
@@ -414,8 +485,8 @@ contract StrategyManager is IStrategyManager, AccessControl {
             }),
             ""
         );
-        _resolveEth(delta.amount0());
-        _resolveUsdc(delta.amount1());
+        _resolveEth(delta.amount0() + swapDelta.amount0());
+        _resolveUsdc(delta.amount1() + swapDelta.amount1());
         return abi.encode(delta);
     }
 
@@ -471,9 +542,11 @@ contract StrategyManager is IStrategyManager, AccessControl {
     }
 
     /// @inheritdoc IStrategyManager
-    /// @dev E2.
-    function setSwapAdapter(ISwapAdapter) external pure {
-        revert StrategyManager__NotImplemented();
+    /// @dev Timelock. Non-zero address with code.
+    function setSwapAdapter(ISwapAdapter adapter) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (address(adapter).code.length == 0) revert StrategyManager__ParameterOutOfBounds();
+        _swapAdapter = adapter;
+        emit SwapAdapterSet(address(adapter));
     }
 
     /// @inheritdoc IStrategyManager
@@ -499,7 +572,22 @@ contract StrategyManager is IStrategyManager, AccessControl {
         _position = Position({
             tickLower: tickLower, tickUpper: tickUpper, liquidity: p.liquidity + liquidity, salt: POSITION_SALT
         }); // effects before the PoolManager interaction
-        delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)));
+        delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)), 0);
+        _pushPosition();
+    }
+
+    /// @dev Re-centre add (DEMO, option a): same range checks; the oracle must be fresh and not held; inside the unlock
+    ///      the empty pool is first repriced to the oracle sqrtPrice, so the pool-vs-oracle guard holds by
+    ///      construction (checked again after the add).
+    function _addLiquidityRepriced(int24 tickLower, int24 tickUpper, uint128 liquidity, OracleState memory o)
+        internal
+        returns (BalanceDelta delta)
+    {
+        if (liquidity == 0) revert StrategyManager__InvalidLiquidity(liquidity);
+        if (_position.liquidity != 0) revert StrategyManager__InvalidRange(tickLower, tickUpper);
+        _position = Position({tickLower: tickLower, tickUpper: tickUpper, liquidity: liquidity, salt: POSITION_SALT});
+        delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)), o.sqrtPriceX96.toUint160());
+        _checkPoolOracleDeviation(o);
         _pushPosition();
     }
 
@@ -516,13 +604,16 @@ contract StrategyManager is IStrategyManager, AccessControl {
             p.salt = bytes32(0);
         }
         _position = p; // effects before the PoolManager interaction
-        delta = _modify(tickLower, tickUpper, -int256(uint256(liquidity)));
+        delta = _modify(tickLower, tickUpper, -int256(uint256(liquidity)), 0);
         _pushPosition();
     }
 
-    function _modify(int24 tickLower, int24 tickUpper, int256 liquidityDelta) internal returns (BalanceDelta) {
+    function _modify(int24 tickLower, int24 tickUpper, int256 liquidityDelta, uint160 repriceTo)
+        internal
+        returns (BalanceDelta)
+    {
         _unlocking = true;
-        bytes memory result = poolManager.unlock(abi.encode(tickLower, tickUpper, liquidityDelta));
+        bytes memory result = poolManager.unlock(abi.encode(tickLower, tickUpper, liquidityDelta, repriceTo));
         _unlocking = false;
         return abi.decode(result, (BalanceDelta));
     }
@@ -558,6 +649,130 @@ contract StrategyManager is IStrategyManager, AccessControl {
             _idleUsdc += received;
             poolManager.take(currency, address(this), received);
         }
+    }
+
+    /// @dev Zero-liquidity price-limit swap to `target` (exact input 1 wei): moves an empty pool's price at no cost.
+    ///      With any liquidity in the way it moves value of at most 1 wei. Skipped if already there.
+    function _repriceEmptyPool(uint160 target) internal returns (BalanceDelta) {
+        (uint160 current,,,) = poolManager.getSlot0(poolId);
+        if (current == target) return BalanceDelta.wrap(0);
+        return poolManager.swap(
+            _key(), SwapParams({zeroForOne: target < current, amountSpecified: -1, sqrtPriceLimitX96: target}), ""
+        );
+    }
+
+    /// @dev Swaps (through the adapter) so that `eth`/`usdcAmt` match the ETH/USDC value split of [tickLower,
+    ///      tickUpper] at the oracle price. Output measured by balance difference; min out = max(params floor,
+    ///      oracle value × (1 − maxSlippageBps)). Updates idle balances. Returns the amounts after the swap.
+    function _rebalance(
+        OracleState memory o,
+        int24 tickLower,
+        int24 tickUpper,
+        uint256 eth,
+        uint256 usdcAmt,
+        RecentreParams calldata params
+    ) internal returns (uint256 swapIn, uint256 swapOut, uint256 ethAfter, uint256 usdcAfter) {
+        (uint256 x1, uint256 y1) =
+            LPMath.amountsRaw(o.sqrtPriceX96.toUint160(), tickLower, tickUpper, SPLIT_REF_LIQUIDITY);
+        uint256 vx = Math.mulDiv(x1, o.price, ETH_VALUE_DIVISOR);
+        uint256 ethValue = Math.mulDiv(eth, o.price, ETH_VALUE_DIVISOR);
+        uint256 targetEthValue = Math.mulDiv(ethValue + usdcAmt, vx, vx + y1);
+        uint256 slip = BPS - _rangeConfig.maxSlippageBps;
+        (ethAfter, usdcAfter) = (eth, usdcAmt);
+        if (ethValue > targetEthValue) {
+            swapIn = Math.mulDiv(ethValue - targetEthValue, ETH_VALUE_DIVISOR, o.price);
+            if (swapIn == 0) return (0, 0, ethAfter, usdcAfter);
+            uint256 minOut = Math.max(params.minAmountOut, Math.mulDiv(swapIn, o.price * slip, ETH_VALUE_DIVISOR * BPS));
+            swapOut = _swapEthForUsdc(swapIn, minOut, params.swapData);
+            (ethAfter, usdcAfter) = (eth - swapIn, usdcAmt + swapOut);
+        } else if (targetEthValue > ethValue) {
+            swapIn = targetEthValue - ethValue;
+            if (swapIn > usdcAmt) swapIn = usdcAmt;
+            if (swapIn == 0) return (0, 0, ethAfter, usdcAfter);
+            uint256 minOut = Math.max(params.minAmountOut, Math.mulDiv(swapIn, ETH_VALUE_DIVISOR * slip, o.price * BPS));
+            swapOut = _swapUsdcForEth(swapIn, minOut, params.swapData);
+            (ethAfter, usdcAfter) = (eth + swapOut, usdcAmt - swapIn);
+        }
+    }
+
+    function _swapEthForUsdc(uint256 amountIn, uint256 minOut, bytes calldata data) internal returns (uint256 out) {
+        ISwapAdapter adapter = _swapAdapter;
+        if (address(adapter) == address(0)) revert StrategyManager__SwapAdapterNotSet();
+        if (amountIn > _idleEth) revert StrategyManager__InsufficientIdleEth(amountIn, _idleEth);
+        uint256 before = usdc.balanceOf(address(this));
+        _idleEth -= amountIn;
+        // forge-lint: disable-next-line(unused-return) — output measured by balance difference, not the return value.
+        adapter.swap{value: amountIn}(address(0), address(usdc), amountIn, minOut, data);
+        out = usdc.balanceOf(address(this)) - before;
+        if (out < minOut) revert StrategyManager__SlippageExceeded(out, minOut);
+        _idleUsdc += out;
+    }
+
+    function _swapUsdcForEth(uint256 amountIn, uint256 minOut, bytes calldata data) internal returns (uint256 out) {
+        ISwapAdapter adapter = _swapAdapter;
+        if (address(adapter) == address(0)) revert StrategyManager__SwapAdapterNotSet();
+        if (amountIn > _idleUsdc) revert StrategyManager__InsufficientIdleUsdc(amountIn, _idleUsdc);
+        uint256 before = address(this).balance;
+        _idleUsdc -= amountIn;
+        usdc.forceApprove(address(adapter), amountIn);
+        // forge-lint: disable-next-line(unused-return) — output measured by balance difference, not the return value.
+        adapter.swap(address(usdc), address(0), amountIn, minOut, data);
+        usdc.forceApprove(address(adapter), 0);
+        out = address(this).balance - before;
+        if (out < minOut) revert StrategyManager__SlippageExceeded(out, minOut);
+        _idleEth += out;
+    }
+
+    /// @dev Largest L that `eth`/`usdcAmt` (less 1 wei each, for the pool's round-up) fund on the range at `sqrtP`.
+    function _liquidityFor(uint160 sqrtP, int24 tickLower, int24 tickUpper, uint256 eth, uint256 usdcAmt)
+        internal
+        pure
+        returns (uint128)
+    {
+        return LiquidityAmounts.getLiquidityForAmounts(
+            sqrtP,
+            TickMath.getSqrtPriceAtTick(tickLower),
+            TickMath.getSqrtPriceAtTick(tickUpper),
+            eth > 0 ? eth - 1 : 0,
+            usdcAmt > 0 ? usdcAmt - 1 : 0
+        );
+    }
+
+    function _targetRangeAt(uint256 sqrtP) internal view returns (int24 tickLower, int24 tickUpper) {
+        RangeConfig memory c = _rangeConfig;
+        uint256 lowerF = Math.sqrt((BPS - c.widthBelowBps) * 1e32); // √(1 − w) × 1e18
+        uint256 upperF = Math.sqrt((BPS + c.widthAboveBps) * 1e32, Math.Rounding.Ceil);
+        uint160 sLower = Math.mulDiv(sqrtP, lowerF, WAD).toUint160();
+        uint160 sUpper = Math.mulDiv(sqrtP, upperF, WAD, Math.Rounding.Ceil).toUint160();
+        int24 tl = TickMath.getTickAtSqrtPrice(sLower);
+        int24 tu = TickMath.getTickAtSqrtPrice(sUpper);
+        if (TickMath.getSqrtPriceAtTick(tu) < sUpper) ++tu;
+        tickLower = _floorTick(tl);
+        tickUpper = -_floorTick(-tu);
+    }
+
+    function _floorTick(int24 t) internal pure returns (int24) {
+        int24 r = t % TICK_SPACING;
+        return r < 0 ? t - r - TICK_SPACING : t - r;
+    }
+
+    function _bufferTargetBps() internal view returns (uint256) {
+        address v = _vault;
+        return v == address(0) ? DEFAULT_BUFFER_TARGET_BPS : ICuratedVault(v).bufferTargetBps();
+    }
+
+    /// @dev HedgeIntentRaised after every re-centre / deployment (IStrategyManager NatSpec), from the RiskEngine.
+    function _raiseHedgeIntent(uint160 sqrtP) internal {
+        IRiskEngine risk = _hook.riskEngine();
+        int256 deltaBook = risk.deltaBookAt(sqrtP);
+        int256 hedge = risk.riskState().hedgePosition;
+        emit HedgeIntentRaised(HedgeIntent({
+                deltaBook: deltaBook,
+                hedgePosition: hedge,
+                gap: deltaBook + hedge,
+                band: risk.hedgeBand(),
+                timestamp: block.timestamp
+            }));
     }
 
     /// @dev RiskEngine.setPosition (only the StrategyManager), read from the hook so a timelock swap is followed.
