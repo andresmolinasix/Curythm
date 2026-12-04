@@ -58,3 +58,17 @@ Projected size: StrategyManager ≈ 14–17 KB, each library < 10 KB.
 **Option A.** E2 starts with the refactor commit: the state struct plus `RecentreLib`, `StrategyMath` already exists. E4, E5/E7 and E6 each add their library in their own task. Each task report gives `forge build --sizes`, and a size test (`test_size_strategyManagerUnderLimit`, `vm.getDeployedCode` length ≤ 23,500) keeps the margin enforced in CI. No new task is needed; the refactor goes into E2's scope (≈ 0.5 day).
 
 Decision (integrator ANSWER, 2026-12-03): **A**. B was not chosen, so no interface change is needed.
+
+## Measured after E2 (2026-12-04)
+
+| Contract | Runtime |
+|---|---|
+| StrategyManager (E1 + full E2) | 20,071 B (budget 23,500; EIP-170 margin 4,505) |
+| RecentreLib (linked; links StrategyMath) | 7,175 B |
+| StrategyMath (linked) | 7,721 B |
+
+**Correction to the estimate above.** E1's 15,381 B did not include the add/remove path. Only the test harness called `_addLiquidity` / `_removeLiquidity` / `_modify`, so the production build dropped them as dead code. E2 is the first production caller, and that path accounts for most of `recentre`'s ≈ 4.2 KB. E4 `pull` / `restore` and E7 `deployIdle` reuse it, so their StrategyManager-side cost is the orchestration only (≈ 0.8–1.5 KB each if kept thin).
+
+**NAV math in StrategyMath.** `positionValue` and `deviationBps` are now StrategyMath calls, which saves 1.8 KB. `nav()` / `totalNav()`, the oracle checks, the deviation guard and the fee read stay in StrategyManager. Cost: `totalNav()` with a position goes from 89,158 to 93,572 gas warm (+4.4k, ≈ 5 %) per deposit or withdrawal pricing. Reverting it gives StrategyManager 21,844 B.
+
+**Remaining headroom.** About 3.4 KB to the 23,500 budget. E4, E5/E7 and E6 should keep their StrategyManager side to one-line wrappers, with the flows in their own libraries (FallbackLib, MarginLib) and the E7 deploy flow in RecentreLib.

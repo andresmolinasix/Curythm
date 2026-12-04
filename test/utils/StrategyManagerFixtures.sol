@@ -77,6 +77,12 @@ abstract contract StrategyManagerFixtures is CuratedHookFixtures {
         sm.bindVault(smVault);
     }
 
+    /// @notice Everything with the pool and the oracle both at `priceWad` (USDC per ETH, 1e18).
+    function deployAtPrice(uint256 priceWad) internal {
+        deployWithPoolAt(priceToSqrtPriceX96(priceWad));
+        setOraclePrice(priceWad);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /// @notice Credit idle balances: USDC through the vault's `onDeposit`, ETH through the harness.

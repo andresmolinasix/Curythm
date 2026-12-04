@@ -8,6 +8,7 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {StrategyManager} from "../../src/StrategyManager.sol";
 import {NavBreakdown, Position, RangeConfig} from "../../src/interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
+import {RecentreLib} from "../../src/libraries/RecentreLib.sol";
 
 /// @title StrategyManagerHarness — exposes E1's internal add/remove path and NAV math to tests
 /// @notice Test-only: no access control on the `exposed_*` functions. In production the add/remove primitives are
@@ -36,6 +37,22 @@ contract StrategyManagerHarness is StrategyManager {
 
     function exposed_deviationBps(uint160 sqrtPool, uint256 sqrtOracle) external pure returns (uint256) {
         return _deviationBps(sqrtPool, sqrtOracle);
+    }
+
+    /// @notice The re-centre add into the empty pool (E2), with this call's checked oracle state.
+    function exposed_addLiquidityRepriced(int24 tickLower, int24 tickUpper, uint128 liquidity)
+        external
+        returns (BalanceDelta)
+    {
+        return _addLiquidityRepriced(tickLower, tickUpper, liquidity, _checkedOracle());
+    }
+
+    /// @notice `RecentreLib.rebalance` on this strategy's state (E2), at the checked oracle price.
+    function exposed_rebalance(int24 tickLower, int24 tickUpper, uint256 eth, uint256 usdcAmt)
+        external
+        returns (uint256, uint256, uint256, uint256)
+    {
+        return RecentreLib.rebalance(_s, usdc, _checkedOracle(), tickLower, tickUpper, eth, usdcAmt, 0, "");
     }
 
     /// @notice Overwrite the position and idle balances (NAV fuzzing without a pool).
