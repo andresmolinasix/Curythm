@@ -4,12 +4,14 @@ pragma solidity 0.8.39;
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 import {CuratedHook} from "../../src/CuratedHook.sol";
+import {TimeWindowTrigger} from "../../src/TimeWindowTrigger.sol";
 import {HookConfig} from "../../src/interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
 import {Roles} from "../../src/interfaces/Roles.sol";
+import {FeeClamp} from "../../src/libraries/FeeClamp.sol";
 
 import {MockPriceOracle} from "../mocks/MockPriceOracle.sol";
 import {MockRiskEngine} from "../mocks/MockRiskEngine.sol";
@@ -309,6 +311,22 @@ contract CuratedHookAdminTest is CuratedHookFixtures {
         assertEq(c.riskGas, 56_100);
         assertLe(curatedHook.integratorMargin(c.oracleGas, c.triggerGas, c.riskGas), 120_000);
         assertLt(HEARTBEAT, curatedHook.config().oracleAlertAge, "deployed config too");
+    }
+
+    /// @notice W/k cross-check (D5 answer 3): W stays in B1, k ≤ 2e18 is enforced by the hook. B1's k ceiling equals
+    ///         the hook's, B1's default (W, k) is valid there, and the hook accepts exactly B1's k range.
+    function test_crossCheck_triggerWindowAndK() public {
+        TimeWindowTrigger b1 = new TimeWindowTrigger(address(this), 12, 5, 2e18);
+        assertEq(b1.MAX_K_WAD(), FeeClamp.MAX_MULTIPLIER_WAD, "B1 k ceiling = hook k ceiling");
+        assertEq(b1.MIN_K_WAD(), 1e18);
+        assertTrue(b1.isAllowedWindow(b1.DEFAULT_WINDOW()));
+        assertLe(b1.DEFAULT_K_WAD(), budgetHookConfig().maxMultiplierWad);
+        curatedHook.setMaxMultiplier(b1.MAX_K_WAD());
+        curatedHook.setMaxMultiplier(b1.MIN_K_WAD());
+        vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
+        curatedHook.setMaxMultiplier(b1.MAX_K_WAD() + 1);
+        vm.expectRevert(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector);
+        curatedHook.setMaxMultiplier(b1.MIN_K_WAD() - 1);
     }
 
     uint256 internal constant HEARTBEAT = 300; // ARCHITECTURE §12 oracle push rule (G1 heartbeat)
