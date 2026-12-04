@@ -36,7 +36,7 @@ const GROUPS = [
  */
 export function ProblemSection() {
   return (
-    <section id="problem" className="scroll-mt-16 border-b border-line">
+    <section id="problem" data-stage="problem" data-stage-label="The problem" className="scroll-mt-16 border-b border-line">
       <ScrollMotion className="mx-auto max-w-6xl px-5 py-24 sm:px-8 sm:py-32">
         <header data-motion-block className="max-w-3xl">
           <p data-reveal className="eyebrow uppercase tracking-[0.14em] text-accent-ink">
@@ -83,7 +83,9 @@ export function ProblemSection() {
                   <li
                     key={f.id}
                     data-motion-block
-                    className="grid items-start gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14"
+                    data-stage={`finding-${f.id}`}
+                    data-stage-label={`${String(f.id).padStart(2, "0")} · ${f.title}`}
+                    className="scroll-mt-28 grid items-start gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14"
                   >
                     <div className="lg:sticky lg:top-28">
                       <p data-reveal className="readout text-[2.5rem] text-accent-ink">

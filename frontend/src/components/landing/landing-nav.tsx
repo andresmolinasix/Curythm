@@ -8,6 +8,7 @@ export const LANDING_SECTIONS = [
   { id: "solution", label: "Solution" },
   { id: "how-it-works", label: "How it works" },
   { id: "live", label: "Live" },
+  { id: "architecture", label: "Architecture" },
 ] as const;
 
 /** Top bar of the landing page: mark, section links, the way into the app. */

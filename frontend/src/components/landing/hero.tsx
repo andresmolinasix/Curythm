@@ -10,7 +10,7 @@ import { HeroVisual } from "@/components/landing/hero-visual";
  */
 export function Hero() {
   return (
-    <section className="relative isolate overflow-hidden border-b border-line">
+    <section data-stage="hero" data-stage-label="Keep the fees" className="relative isolate overflow-hidden border-b border-line">
       <HeroVisual />
 
       <div className="relative mx-auto flex min-h-[calc(100svh-4rem)] max-w-6xl flex-col justify-center px-5 py-20 sm:px-8">
