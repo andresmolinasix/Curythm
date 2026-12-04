@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### E1 — StrategyManager (positions, liquidity path, NAV guards)
+- **E1 `StrategyManager`** (`src/StrategyManager.sol`): the hook's only liquidity sender. Adds and removes go through `poolManager.unlock` → `unlockCallback`, which accepts only the PoolManager and only for an unlock the strategy started (transient flag). One active range, fixed salt `POSITION_SALT`. Idle ETH and USDC are internal accounting: direct transfers are not counted, and `receive()` accepts ETH from the PoolManager only. Every change pushes `RiskEngine.setPosition(position, idleEth)` (the RiskEngine is read from the hook).
+  - **NAV at the oracle price:** position principal comes from `LPMath.amountsRaw` at the oracle `sqrtPriceX96`, and ETH is valued at the oracle `price`, in USDC 1e6, rounded down. `hedgeEquity`, `marginInTransit` and `accruedCosts` are 0 until E6.
+  - **Uncollected pool fees count live** (owner, 2026-12-03): they are in `positionValue`, computed exactly as v4 `Position.update` will pay them: (feeGrowthInside − feeGrowthInsideLast) × L / 2¹²⁸, from `StateLibrary.getFeeGrowthInside` and the position's stored `feeGrowthInside*LastX128`. This is a view with no state change, exposed as the contract-local `uncollectedFees()`. NAV doesn't jump when fees are collected. A `donate` to the pool (T26) raises NAV at once, for the holders at that moment.
+  - The position is written before the PoolManager call in `_addLiquidity` / `_removeLiquidity` (effects before the interaction).
+  - **`nav()` / `totalNav()` revert:**
+    - `StrategyManager__OracleStale()` when the oracle price is invalid, older than the hook's `config().maxOracleAge` (one source, 360 s), or **held** (`heldSince() != 0`, A4);
+    - `StrategyManager__PoolOracleDeviation(poolPrice, oraclePrice, bound)` when the deviation exceeds the bound;
+    - fail-closed when the hook or oracle call fails.
+  - **The pool-vs-oracle guard runs on every add** (T25, T6); removals are not guarded.
+  - **Deviation bound** `RangeConfig.maxPoolOracleDeviationBps`: default 100 bps, timelock range [50, 500] (owner, 2026-12-03; provisional until I3).
+  - `setRangeConfig` bounds: widths [50, 5000] bps; `edgeBufferBps` below both widths; `edgeDwell` ≤ 1 day; method A or B; `maxSlippageBps` [1, 500]. Widths, dwell and slippage are provisional until E2, which proposes final values from the backtest (owner, 2026-12-03).
+  - One-shot admin `bindVault`: rejects address(0) and addresses without code.
+  - `onDeposit` (the vault transfers first) and `payWithdrawal` are vault-only.
+  - `revokeKeeper` is GUARDIAN_ROLE only and revoke-only.
+  - Functions owned by E2–E7 revert `StrategyManager__NotImplemented()`.
+
 ### F2b — post-D5 follow-up (skips removed, D5 bounds fuzz)
 - F2b: un-skipped the five post-D5 tests (Roles.t.sol `test_hook_guardianRelaxes_postD5`,
   `testFuzz_hook_guardianMultiplier_postD5`; Guardian.hook.t.sol `test_hook_relax_postD5`,
