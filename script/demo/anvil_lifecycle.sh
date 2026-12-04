@@ -52,6 +52,12 @@ echo "  received $(python -c "print(($B1-$B0)/1e6)") USDC"; nav
 
 E=$(g RISK_ENGINE); RP=$(g HEDGE_REPORTER)
 echo "ENGINE=$E; REPORTER=$RP" >>"$OUT/env.sh"
+# The frontend's built-in local test wallet: a fresh address Anvil impersonates (sends its transactions without a
+# key or MetaMask), with test ETH; its USDC comes from the vault page's faucet button.
+nk LW _lwk
+cast rpc anvil_impersonateAccount $LW --rpc-url $R >/dev/null
+cast rpc anvil_setBalance $LW 0x56BC75E2D63100000 --rpc-url $R >/dev/null
+echo "LW=$LW" >>"$OUT/env.sh"
 if [ -n "$FE" ]; then
   {
     echo "# Anvil fork of Unichain Sepolia (chain id 1301): throwaway fork-only keys"
@@ -60,6 +66,7 @@ if [ -n "$FE" ]; then
     # "localhost" rather than 127.0.0.1: MetaMask refuses a new network whose RPC URL another network already uses.
     echo "NEXT_PUBLIC_UNICHAIN_SEPOLIA_RPC_URL=${R/127.0.0.1/localhost}"
     echo "NEXT_PUBLIC_CHAIN_ID=$(cast chain-id --rpc-url $R)"
+    echo "NEXT_PUBLIC_LOCAL_WALLET=$LW"
     echo "OPERATOR_ENABLED=1"
     echo "OPERATOR_RPC_URL=$R"
     echo "OPERATOR_KEEPER_KEY=$KK"
