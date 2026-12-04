@@ -20,7 +20,6 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
-import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 
 import {
     HedgeIntent,
@@ -30,8 +29,7 @@ import {
     RECENTRE_METHOD_A,
     RECENTRE_METHOD_B,
     RangeConfig,
-    RecentreParams,
-    WAD
+    RecentreParams
 } from "./interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "./interfaces/ICuratedHook.sol";
 import {ICuratedVault} from "./interfaces/ICuratedVault.sol";
@@ -41,7 +39,7 @@ import {IRiskEngine} from "./interfaces/IRiskEngine.sol";
 import {IStrategyManager} from "./interfaces/IStrategyManager.sol";
 import {ISwapAdapter} from "./interfaces/ISwapAdapter.sol";
 import {Roles} from "./interfaces/Roles.sol";
-import {LPMath} from "./libraries/LPMath.sol";
+import {StrategyMath} from "./libraries/StrategyMath.sol";
 
 /// @notice The held-update view approved in design/changes/A4-held-update.md.
 /// @dev TEMPORARY: replace with `IPriceOracle.heldSince()` after the A4 re-tag of `v1-frozen` (E1, integrator
@@ -133,8 +131,6 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
     uint256 internal constant BPS = 10_000;
     /// @notice Buffer target used when no vault is bound (ARCHITECTURE §9: 15 % of NAV).
     uint256 public constant DEFAULT_BUFFER_TARGET_BPS = 1500;
-    /// @dev Reference liquidity for the ETH/USDC split of a range (precision only).
-    uint128 internal constant SPLIT_REF_LIQUIDITY = 1e24;
     /// @dev ETH wei × price (USDC per ETH, 1e18) / 1e30 = USDC (1e6).
     uint256 internal constant ETH_VALUE_DIVISOR = 1e30;
 
@@ -338,9 +334,7 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
         Position memory p = _position;
         if (p.liquidity == 0) return (false, 0);
         uint256 s = _checkedOracle().sqrtPriceX96;
-        if (s <= TickMath.getSqrtPriceAtTick(p.tickLower) || s >= TickMath.getSqrtPriceAtTick(p.tickUpper)) {
-            return (true, 1);
-        }
+        if (StrategyMath.outOfBand(s, p.tickLower, p.tickUpper)) return (true, 1);
         return (false, 0);
     }
 
@@ -672,24 +666,23 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
         uint256 usdcAmt,
         RecentreParams calldata params
     ) internal returns (uint256 swapIn, uint256 swapOut, uint256 ethAfter, uint256 usdcAfter) {
-        (uint256 x1, uint256 y1) =
-            LPMath.amountsRaw(o.sqrtPriceX96.toUint160(), tickLower, tickUpper, SPLIT_REF_LIQUIDITY);
-        uint256 vx = Math.mulDiv(x1, o.price, ETH_VALUE_DIVISOR);
-        uint256 ethValue = Math.mulDiv(eth, o.price, ETH_VALUE_DIVISOR);
-        uint256 targetEthValue = Math.mulDiv(ethValue + usdcAmt, vx, vx + y1);
-        uint256 slip = BPS - _rangeConfig.maxSlippageBps;
+        (bool ethForUsdc, uint256 amountIn, uint256 minOut) = StrategyMath.rebalanceSwap(
+            o.sqrtPriceX96.toUint160(),
+            o.price,
+            tickLower,
+            tickUpper,
+            eth,
+            usdcAmt,
+            _rangeConfig.maxSlippageBps,
+            params.minAmountOut
+        );
         (ethAfter, usdcAfter) = (eth, usdcAmt);
-        if (ethValue > targetEthValue) {
-            swapIn = Math.mulDiv(ethValue - targetEthValue, ETH_VALUE_DIVISOR, o.price);
-            if (swapIn == 0) return (0, 0, ethAfter, usdcAfter);
-            uint256 minOut = Math.max(params.minAmountOut, Math.mulDiv(swapIn, o.price * slip, ETH_VALUE_DIVISOR * BPS));
+        if (amountIn == 0) return (0, 0, ethAfter, usdcAfter);
+        swapIn = amountIn;
+        if (ethForUsdc) {
             swapOut = _swapEthForUsdc(swapIn, minOut, params.swapData);
             (ethAfter, usdcAfter) = (eth - swapIn, usdcAmt + swapOut);
-        } else if (targetEthValue > ethValue) {
-            swapIn = targetEthValue - ethValue;
-            if (swapIn > usdcAmt) swapIn = usdcAmt;
-            if (swapIn == 0) return (0, 0, ethAfter, usdcAfter);
-            uint256 minOut = Math.max(params.minAmountOut, Math.mulDiv(swapIn, ETH_VALUE_DIVISOR * slip, o.price * BPS));
+        } else {
             swapOut = _swapUsdcForEth(swapIn, minOut, params.swapData);
             (ethAfter, usdcAfter) = (eth + swapOut, usdcAmt - swapIn);
         }
@@ -729,31 +722,11 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
         pure
         returns (uint128)
     {
-        return LiquidityAmounts.getLiquidityForAmounts(
-            sqrtP,
-            TickMath.getSqrtPriceAtTick(tickLower),
-            TickMath.getSqrtPriceAtTick(tickUpper),
-            eth > 0 ? eth - 1 : 0,
-            usdcAmt > 0 ? usdcAmt - 1 : 0
-        );
+        return StrategyMath.liquidityFor(sqrtP, tickLower, tickUpper, eth, usdcAmt);
     }
 
     function _targetRangeAt(uint256 sqrtP) internal view returns (int24 tickLower, int24 tickUpper) {
-        RangeConfig memory c = _rangeConfig;
-        uint256 lowerF = Math.sqrt((BPS - c.widthBelowBps) * 1e32); // √(1 − w) × 1e18
-        uint256 upperF = Math.sqrt((BPS + c.widthAboveBps) * 1e32, Math.Rounding.Ceil);
-        uint160 sLower = Math.mulDiv(sqrtP, lowerF, WAD).toUint160();
-        uint160 sUpper = Math.mulDiv(sqrtP, upperF, WAD, Math.Rounding.Ceil).toUint160();
-        int24 tl = TickMath.getTickAtSqrtPrice(sLower);
-        int24 tu = TickMath.getTickAtSqrtPrice(sUpper);
-        if (TickMath.getSqrtPriceAtTick(tu) < sUpper) ++tu;
-        tickLower = _floorTick(tl);
-        tickUpper = -_floorTick(-tu);
-    }
-
-    function _floorTick(int24 t) internal pure returns (int24) {
-        int24 r = t % TICK_SPACING;
-        return r < 0 ? t - r - TICK_SPACING : t - r;
+        return StrategyMath.targetRangeAt(sqrtP, _rangeConfig.widthBelowBps, _rangeConfig.widthAboveBps, TICK_SPACING);
     }
 
     function _bufferTargetBps() internal view returns (uint256) {
@@ -808,7 +781,7 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
         (uint160 sqrtPool,,,) = poolManager.getSlot0(poolId);
         uint256 bound = _rangeConfig.maxPoolOracleDeviationBps;
         if (_deviationBps(sqrtPool, o.sqrtPriceX96) > bound) {
-            revert StrategyManager__PoolOracleDeviation(LPMath.priceWadFromSqrtPriceX96(sqrtPool), o.price, bound);
+            revert StrategyManager__PoolOracleDeviation(StrategyMath.priceWad(sqrtPool), o.price, bound);
         }
     }
 
@@ -816,17 +789,7 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
     ///      (WAD, up); (sp/so)² − 1 = s(2 + s) above, 1 − (sp/so)² = s(2 − s) below. An uninitialized pool
     ///      (sp = 0) gives 10,000 bps. Same formula as the hook's POOL_ORACLE_DEVIATION alert.
     function _deviationBps(uint160 sqrtPool, uint256 sqrtOracle) internal pure returns (uint256) {
-        uint256 sp = sqrtPool;
-        uint256 s =
-            Math.mulDiv(sp > sqrtOracle ? sp - sqrtOracle : sqrtOracle - sp, WAD, sqrtOracle, Math.Rounding.Ceil);
-        uint256 devWad;
-        if (sp >= sqrtOracle) {
-            if (s >= 1e36) return type(uint256).max;
-            devWad = Math.mulDiv(s, 2 * WAD + s, WAD, Math.Rounding.Ceil);
-        } else {
-            devWad = Math.mulDiv(s, 2 * WAD - s, WAD, Math.Rounding.Ceil);
-        }
-        return Math.ceilDiv(devWad, 1e14);
+        return StrategyMath.deviationBps(sqrtPool, sqrtOracle);
     }
 
     /// @dev NAV at oracle `price` (USDC per ETH, 1e18) and `sqrtPriceX96` (the same price, pool orientation), all in
@@ -836,9 +799,9 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
     function _navAt(uint256 price, uint160 sqrtPriceX96) internal view returns (NavBreakdown memory b) {
         Position memory p = _position;
         if (p.liquidity != 0) {
-            (uint256 amount0, uint256 amount1) = LPMath.amountsRaw(sqrtPriceX96, p.tickLower, p.tickUpper, p.liquidity);
             (uint256 fees0, uint256 fees1) = _uncollectedFees(p);
-            b.positionValue = Math.mulDiv(amount0 + fees0, price, ETH_VALUE_DIVISOR) + amount1 + fees1;
+            b.positionValue =
+                StrategyMath.positionValue(price, sqrtPriceX96, p.tickLower, p.tickUpper, p.liquidity, fees0, fees1);
         }
         b.idleUsdc = _idleUsdc;
         b.idleEthValue = Math.mulDiv(_idleEth, price, ETH_VALUE_DIVISOR);
