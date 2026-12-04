@@ -9,7 +9,7 @@ import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.so
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedHook} from "../../src/CuratedHook.sol";
-import {HookConfig} from "../../src/interfaces/CuratedTypes.sol";
+import {HookConfig, SwapRecord} from "../../src/interfaces/CuratedTypes.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
@@ -19,6 +19,7 @@ import {MockRiskEngine} from "../mocks/MockRiskEngine.sol";
 import {MockStrategyManager} from "../mocks/MockStrategyManager.sol";
 import {MockToxicityTrigger} from "../mocks/MockToxicityTrigger.sol";
 import {Fixtures} from "./Fixtures.sol";
+import {GasBudget} from "./GasBudget.sol";
 
 /// @title CuratedHookFixtures — Fixtures with the real CuratedHook behind the pool (lane D)
 /// @notice Deploys the T0.3 stack, mock trigger / RiskEngine, a MockLiquidityStrategy (the registered StrategyManager)
@@ -37,10 +38,13 @@ abstract contract CuratedHookFixtures is Fixtures {
 
     /// @notice Default HookConfig for tests against the MOCKS: base 3000 pips, fees clamped to [2400, 6000]
     ///         (0.8x–2x), k = 2.0, oracle alert 330 s < hard max 360 s, pool-vs-oracle alert at 10 bps.
-    ///         Gas caps are generous (50k / 50k / 500k): the mocks keep unpacked state (MockPriceOracle.read touches
-    ///         7 cold slots ≈ 15k; MockRiskEngine.recordSwap stores the whole SwapRecord, zero → non-zero on the first
-    ///         swap), unlike the real A1/B1/C2 contracts the budget caps (12k / 11k / 73k, D5) are sized
-    ///         for. Tests with the real contracts set `budgetHookConfig()`.
+    ///         Gas caps 20k / 11k / 65k (margin 119,841 ≤ 120k, D5): above the real contracts' caps because the mocks
+    ///         keep unpacked state. Measured in-cap (2026-12-03, isolated tx): MockPriceOracle.read ≈ 18.6k (7 cold
+    ///         slots); MockToxicityTrigger.multiplier ≈ 9.6k; MockRiskEngine.recordSwap ≈ 64.6k when every stored
+    ///         record slot changes (7 record slots + 3 counters, non-zero → non-zero, plus the RiskUpdate reads), and
+    ///         more on zero → non-zero, which is why `deployCuratedHookStack` pre-warms it. The 60k risk cap first
+    ///         proposed is below that, so the trigger cap gives up 4k. Tests with the real contracts set
+    ///         `budgetHookConfig()`.
     function defaultHookConfig() internal pure virtual returns (HookConfig memory) {
         return HookConfig({
             baseFee: 3000,
@@ -49,20 +53,20 @@ abstract contract CuratedHookFixtures is Fixtures {
             maxMultiplierWad: 2e18,
             oracleAlertAge: 330,
             maxOracleAge: 360,
-            oracleGas: 50_000,
-            triggerGas: 50_000,
-            riskGas: 500_000,
+            oracleGas: 20_000,
+            triggerGas: 11_000,
+            riskGas: 65_000,
             maxPoolOracleDeviationBps: 10
         });
     }
 
-    /// @notice The default config with the budget gas caps of ARCHITECTURE §12 (12k / 11k / 73k), for the real
-    ///         A1 / B1 / C2 contracts. D5 sets the final caps.
+    /// @notice The default config with the final default gas caps (D5: 2 × the max measured in-cap cost,
+    ///         GasBudget.ORACLE_CAP / TRIGGER_CAP / RISK_CAP = 10,800 / 10,200 / 56,100), for the real A1 / B1 / C2.
     function budgetHookConfig() internal pure virtual returns (HookConfig memory c) {
         c = defaultHookConfig();
-        c.oracleGas = 12_000;
-        c.triggerGas = 11_000;
-        c.riskGas = 73_000;
+        c.oracleGas = GasBudget.ORACLE_CAP;
+        c.triggerGas = GasBudget.TRIGGER_CAP;
+        c.riskGas = GasBudget.RISK_CAP;
     }
 
     /// @notice Deploys everything with CuratedHook, registers `strategy`, initializes and seeds the pool.
@@ -96,6 +100,7 @@ abstract contract CuratedHookFixtures is Fixtures {
         createActors();
         mockTrigger = new MockToxicityTrigger();
         mockRisk = new MockRiskEngine();
+        _prewarmMockRisk();
         strategy = new MockLiquidityStrategy(manager);
         vm.deal(address(strategy), ACTOR_ETH);
         usdc.mint(address(strategy), ACTOR_USDC);
@@ -121,6 +126,26 @@ abstract contract CuratedHookFixtures is Fixtures {
                 IRiskEngine(address(mockRisk)),
                 defaultHookConfig()
             )
+        );
+    }
+
+    /// @dev One recordSwap with every stored field non-zero, so the swaps the tests make rewrite non-zero slots (as a
+    ///      RiskEngine in steady state does) instead of paying zero → non-zero writes the 60k mock cap can't cover.
+    function _prewarmMockRisk() internal {
+        mockRisk.recordSwap(
+            SwapRecord({
+                zeroForOne: true,
+                amount0: -1,
+                amount1: 1,
+                feePips: 1,
+                multiplierWad: 1,
+                flagged: true,
+                oraclePrice: 1,
+                oracleAge: 1,
+                sqrtPriceX96After: 1,
+                tickAfter: 1,
+                feeReason: 1
+            })
         );
     }
 }

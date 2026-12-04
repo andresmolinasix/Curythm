@@ -77,6 +77,52 @@ abstract contract BeforeSwapTestBase is CuratedHookFixtures {
     function _oracleState() internal view returns (OracleState memory) {
         return oracle.read();
     }
+
+    /// @dev Sweeps the swap's gas limit upward (1k steps) until the swap succeeds. Requires that some limit on the way
+    ///      reverted with v4's WrappedError(hook, `callback`, SafeCall__InsufficientGas(gasLeft, requiredGas(cap)))
+    ///      for one of `caps` (beforeSwap checks the oracle cap, then the trigger cap; afterSwap the riskGas cap)
+    ///      (T22: too little gas to forward the full cap is the swapper's revert, not a fail-open), and that a larger
+    ///      limit then succeeds. The caps are within the 120k margin (D5), so the window is found by search rather
+    ///      than by a fixed gas limit.
+    function _assertInsufficientGasThenOk(bytes4 callback, uint256 capA, uint256 capB) internal {
+        SwapParams memory params =
+            SwapParams({zeroForOne: true, amountSpecified: -int256(ETH_IN), sqrtPriceLimitX96: MIN_PRICE_LIMIT});
+        PoolSwapTest.TestSettings memory settings =
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false});
+        bool seen;
+        bool succeeded;
+        for (uint256 g = 30_000; g <= 2_000_000; g += 1_000) {
+            vm.prank(alice);
+            try swapRouter.swap{value: ETH_IN, gas: g}(key, params, settings, "") {
+                succeeded = true;
+                break;
+            } catch (bytes memory err) {
+                if (err.length < 4 || bytes4(err) != CustomRevert.WrappedError.selector) continue;
+                (address target, bytes4 sel, bytes memory reason,) =
+                    abi.decode(_tail(err), (address, bytes4, bytes, bytes));
+                if (
+                    target != address(curatedHook) || sel != callback || reason.length < 4
+                        || bytes4(reason) != SafeCall.SafeCall__InsufficientGas.selector
+                ) continue;
+                (uint256 left, uint256 required) = abi.decode(_tail(reason), (uint256, uint256));
+                assertTrue(
+                    required == capA * 64 / 63 + 5000 || required == capB * 64 / 63 + 5000,
+                    "requiredGas(one of the caps)"
+                );
+                assertLt(left, required);
+                seen = true;
+            }
+        }
+        assertTrue(seen, "no SafeCall__InsufficientGas from this callback");
+        assertTrue(succeeded, "the swap never succeeded");
+    }
+
+    function _tail(bytes memory b) internal pure returns (bytes memory out) {
+        out = new bytes(b.length - 4);
+        for (uint256 i; i < out.length; ++i) {
+            out[i] = b[i + 4];
+        }
+    }
 }
 
 /// @notice D3: fail-open pricing in beforeSwap (ARCHITECTURE §5) with the oracle and trigger mocks.
@@ -205,13 +251,15 @@ contract CuratedHookBeforeSwapTest is BeforeSwapTestBase {
         }
     }
 
+    /// @notice The setters refuse an address without code (D5), but a target can still lose its code later; such a
+    ///         call-out returns no data and fails open (simulated by etching the code away).
     function test_noCodeOracle_failOpen() public {
-        curatedHook.setOracle(IPriceOracle(makeAddr("eoaOracle")));
+        vm.etch(address(oracle), "");
         _expectPricing(true, 3000, 1e18, FEE_REASON_ORACLE_FAILED);
     }
 
     function test_noCodeTrigger_failOpen() public {
-        curatedHook.setTrigger(IToxicityTrigger(makeAddr("eoaTrigger")));
+        vm.etch(address(mockTrigger), "");
         _expectPricing(true, 3000, 1e18, FEE_REASON_TRIGGER_FAILED);
     }
 
@@ -242,37 +290,10 @@ contract CuratedHookBeforeSwapTest is BeforeSwapTestBase {
     // ================================================================== gas starvation (T22)
 
     /// @notice A swap sent with too little gas to forward the oracle cap reverts SafeCall__InsufficientGas (wrapped by
-    ///         v4); with enough gas the same swap succeeds. Caps are raised so the threshold sits well inside the swap.
+    ///         v4 as a beforeSwap failure, required = requiredGas(oracleGas) or requiredGas(triggerGas)); with enough
+    ///         gas the same swap succeeds.
     function test_insufficientGas_reverts() public {
-        HookConfig memory c = defaultHookConfig();
-        c.oracleGas = 5_000_000;
-        curatedHook.setConfig(c);
-        SwapParams memory params =
-            SwapParams({zeroForOne: true, amountSpecified: -int256(ETH_IN), sqrtPriceLimitX96: MIN_PRICE_LIMIT});
-        PoolSwapTest.TestSettings memory settings =
-            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false});
-
-        vm.prank(alice);
-        try swapRouter.swap{value: ETH_IN, gas: 3_000_000}(key, params, settings, "") {
-            fail("expected SafeCall__InsufficientGas");
-        } catch (bytes memory err) {
-            assertEq(bytes4(err), CustomRevert.WrappedError.selector, "wrapped by v4");
-            (address target, bytes4 sel, bytes memory reason,) = abi.decode(_tail(err), (address, bytes4, bytes, bytes));
-            assertEq(target, address(curatedHook));
-            assertEq(sel, IHooks.beforeSwap.selector);
-            assertEq(bytes4(reason), SafeCall.SafeCall__InsufficientGas.selector);
-            (, uint256 required) = abi.decode(_tail(reason), (uint256, uint256));
-            assertEq(required, uint256(5_000_000) * 64 / 63 + 5000, "requiredGas(cap)");
-        }
-
-        vm.prank(alice);
-        swapRouter.swap{value: ETH_IN, gas: 20_000_000}(key, params, settings, "");
-    }
-
-    function _tail(bytes memory b) internal pure returns (bytes memory out) {
-        out = new bytes(b.length - 4);
-        for (uint256 i; i < out.length; ++i) {
-            out[i] = b[i + 4];
-        }
+        HookConfig memory c = curatedHook.config();
+        _assertInsufficientGasThenOk(IHooks.beforeSwap.selector, c.oracleGas, c.triggerGas);
     }
 }
