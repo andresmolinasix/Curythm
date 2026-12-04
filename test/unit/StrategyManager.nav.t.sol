@@ -3,6 +3,8 @@ pragma solidity 0.8.39;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {PoolDonateTest} from "@uniswap/v4-core/src/test/PoolDonateTest.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 
 import {HookConfig, NavBreakdown} from "../../src/interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
@@ -61,20 +63,92 @@ contract StrategyManagerNavTest is StrategyManagerFixtures {
         assertLe(n2, n0, "rounding never creates value");
     }
 
-    /// @notice T6: NAV ignores the pool price. A swap that moves the pool (within the bound) leaves NAV unchanged; an
-    ///         oracle move changes it exactly as LPMath says.
+    /// @notice T6: NAV ignores the pool price. A swap that moves the pool (within the bound) changes NAV only by the
+    ///         fees it pays the position; an oracle move changes it exactly as LPMath says.
     function test_nav_usesOraclePrice() public {
         addRange();
         uint256 n0 = sm.totalNav();
         uint160 sp0 = poolSqrtPrice();
         swap(alice, true, -0.01 ether);
         assertTrue(poolSqrtPrice() != sp0, "pool moved");
-        assertEq(sm.totalNav(), n0, "pool price not used");
-
-        setOraclePrice(oraclePrice() * 10_030 / 10_000);
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        assertGt(f0, 0, "ETH fees");
+        assertEq(f1, 0, "no USDC fees on a zeroForOne swap");
+        // Principal is valued at the unchanged oracle price; only the fee term moved.
+        assertApproxEqAbs(sm.totalNav(), n0 + f0 * oraclePrice() / 1e30, 1, "pool price not used");
         (,, uint256 total) = expectedNav();
         assertEq(sm.totalNav(), total);
+
+        setOraclePrice(oraclePrice() * 10_030 / 10_000);
+        (,, total) = expectedNav();
+        assertEq(sm.totalNav(), total);
         assertGt(total, n0, "ETH worth more");
+    }
+
+    // ================================================================== uncollected fees (owner, 2026-12-03)
+
+    /// @notice Fees accrued by swaps are in NAV before any add or remove, equal (≤ 1 wei per token) to what the
+    ///         PoolManager pays on removal; NAV doesn't jump at collection.
+    function test_nav_countsUncollectedFeesLive_matchesCollection() public {
+        addRange();
+        swap(alice, true, -0.01 ether);
+        swap(bob, false, -20e6);
+        swap(alice, true, -0.005 ether);
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        assertGt(f0, 0);
+        assertGt(f1, 0);
+
+        anchorOracleToPool();
+        uint256 nBefore = sm.totalNav();
+        (uint256 p0, uint256 p1) = LPMath.amountsRaw(poolSqrtPrice(), RANGE_LOWER, RANGE_UPPER, RANGE_LIQUIDITY);
+        BalanceDelta d = sm.exposed_removeLiquidity(RANGE_LIQUIDITY);
+        assertApproxEqAbs(uint256(int256(d.amount0())) - p0, f0, 1, "ETH fees collected");
+        assertApproxEqAbs(uint256(int256(d.amount1())) - p1, f1, 1, "USDC fees collected");
+        assertApproxEqAbs(sm.totalNav(), nBefore, 2, "no jump at collection");
+    }
+
+    /// @notice No active position (never added, or fully removed): nothing is owed.
+    function test_uncollectedFees_zeroWithoutPosition() public {
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        assertEq(f0 + f1, 0, "never added");
+        addRange();
+        swap(alice, true, -0.01 ether);
+        sm.exposed_removeLiquidity(RANGE_LIQUIDITY);
+        (f0, f1) = sm.uncollectedFees();
+        assertEq(f0 + f1, 0, "fully removed");
+    }
+
+    /// @notice An add on the same range also collects (v4 credits fees on every modify): fees move from the position
+    ///         term to idle, NAV stays put, and the fee view restarts at zero.
+    function test_nav_noJumpWhenAddCollectsFees() public {
+        addRange();
+        swap(alice, true, -0.01 ether);
+        swap(bob, false, -20e6);
+        anchorOracleToPool();
+        uint256 nBefore = sm.totalNav();
+        addRange();
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        assertEq(f0, 0);
+        assertEq(f1, 0);
+        assertApproxEqAbs(sm.totalNav(), nBefore, 2, "no jump at collection");
+    }
+
+    /// @notice T26: a `donate` to the pool raises NAV at once by the donated value (the strategy is the only in-range
+    ///         liquidity), for the holders at that moment. E5's test_donate_cannotSkewNavPerShare builds on this.
+    function test_nav_donationRaisesNavImmediately() public {
+        addRange();
+        anchorOracleToPool();
+        uint256 n0 = sm.totalNav();
+        PoolDonateTest donor = new PoolDonateTest(manager);
+        usdc.mint(address(this), 500e6);
+        usdc.approve(address(donor), 500e6);
+        donor.donate{value: 0.2 ether}(key, 0.2 ether, 500e6, "");
+
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        assertApproxEqAbs(f0, 0.2 ether, 1, "ETH donation owed to the position");
+        assertApproxEqAbs(f1, 500e6, 1, "USDC donation owed to the position");
+        uint256 donated = 0.2 ether * oraclePrice() / 1e30 + 500e6;
+        assertApproxEqAbs(sm.totalNav(), n0 + donated, 2, "NAV up by the donation");
     }
 
     /// @notice An oracle timestamp in the future (bounded by the oracle's maxFutureDrift) counts as age 0.
