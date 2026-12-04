@@ -180,7 +180,7 @@ export function OperatorScreen() {
               calls={<>PriceOracle.hashUpdate → 2 of 3 EIP-712 signatures, sorted by signer → PriceOracle.update</>}
               effect={
                 <>
-                  A move over 5 bps opens the 12 s surcharge window (<L href="/swap">Swap</L>, <L href="/fees">Fees</L>) and resets the age (
+                  A move over 5 bps opens the 12 s surcharge window (<L href="/swap">Swap</L>, <L href="/flow">Fees</L>) and resets the age (
                   <L href="/safety">Safety</L>). A jump over 150 bps + 5 bps/s is held and pauses NAV.
                 </>
               }
@@ -207,7 +207,7 @@ export function OperatorScreen() {
               calls={<>PoolSwapTest.swap from the keeper account (exact input; test USDC minted if needed)</>}
               effect={
                 <>
-                  Each swap emits SwapClassified (<L href="/fees">Fees</L>) and, when the gap leaves the band, a hedge intent (<L href="/hedge">Hedge</L>).
+                  Each swap emits SwapClassified (<L href="/flow">Fees</L>) and, when the gap leaves the band, a hedge intent (<L href="/hedge">Hedge</L>).
                 </>
               }
               run={lastRun("swap")}

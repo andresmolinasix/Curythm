@@ -1,6 +1,11 @@
-import { AppShell } from "@/components/app-shell";
+import { CuratedShell } from "@/components/curated/curated-shell";
+import { CuratedFixtureProvider } from "@/lib/curated/store";
 
-/** The app: navigation rail, live ticker and command menu around every page. */
+/** The older app pages share the Curythm rail; the previous navigation was not Curythm's and is gone. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  return <AppShell>{children}</AppShell>;
+  return (
+    <CuratedFixtureProvider>
+      <CuratedShell>{children}</CuratedShell>
+    </CuratedFixtureProvider>
+  );
 }

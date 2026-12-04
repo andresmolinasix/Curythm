@@ -13,15 +13,15 @@ export const CURATED_NAV = [
   { href: "/vault", label: "Vault", short: "Vault", icon: Vault },
   { href: "/strategy", label: "Strategy", short: "Strategy", icon: Target },
   { href: "/swap", label: "Swap", short: "Swap", icon: ArrowLeftRight },
-  { href: "/fees", label: "Fees and toxic flow", short: "Fees", icon: Percent },
+  { href: "/flow", label: "Fees and toxic flow", short: "Fees", icon: Percent },
   { href: "/hedge", label: "Hedge", short: "Hedge", icon: Scale },
   { href: "/safety", label: "Oracle and safety", short: "Safety", icon: ShieldCheck },
   { href: "/operator", label: "Demo operator", short: "Operator", icon: SlidersHorizontal, demo: true },
 ] as const;
 
 /**
- * The curated-liquidity frame: same rail, ticker and phone tab bar as the
- * reference AppShell (which has its own fixed navigation), with the curated
+ * The curated-liquidity frame: the only navigation rail, with ticker and phone tab bar
+ * (the reference AppShell was removed), listing the curated
  * pages in the nav.
  */
 export function CuratedShell({ children }: { children: React.ReactNode }) {
