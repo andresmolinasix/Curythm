@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### D5 — hook setters, bounds, packed storage
+- D5: CuratedHook storage packed (immutable baseFee and pool id; slots A/B/C, ≤ 3 cold slots per swap), setter bounds (baseFee fixed, oracleAlertAge < maxOracleAge ≤ 900 s, deviation ≤ 10,000 bps, gas caps in [1, 2^24), on-chain integrator margin ≤ 120,000), Guardian relax rule (F1 H-a), code required at oracle/trigger/RiskEngine, final default caps 10,800 / 10,200 / 56,100; hook-own gas 43,636 → 23,877 per swap.
+
 ### F3 — Guardian contract
 - F3: `src/Guardian.sol` (IGuardian): four independent flags with per-step provenance (`setBy`), tighten by the
   multisig or the monitor (`enterExit` and `revokeKeeper` multisig only), relax by provenance (multisig clears
