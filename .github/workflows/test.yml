@@ -257,6 +257,8 @@ jobs:
             exit 0
           fi
           forge fmt --check replay/forge
+          # The harness deploys PoolManager from its default-profile artifact (vm.getCode, test/utils/Artifacts.sol).
+          forge build
           pip install -r keepers/requirements.txt -r replay/requirements.txt
           bash replay/ci_replay.sh
           FOUNDRY_PROFILE=replay forge test -vv
