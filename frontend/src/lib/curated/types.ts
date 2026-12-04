@@ -76,7 +76,8 @@ export type CuratedEvent =
       swapAmountIn: bigint;
       swapAmountOut: bigint;
     }
-  | ({ kind: "SwapClassified" } & SwapClassified);
+  | ({ kind: "SwapClassified" } & SwapClassified)
+  | RiskEvent;
 
 export interface ActivityEntry {
   key: string;
@@ -90,3 +91,78 @@ export interface ActivityEntry {
 
 /** State of a read: loaded, still loading, or the NAV guard reverted the call. */
 export type ReadStatus = "loading" | "ready" | "guard" | "error";
+
+/** CuratedTypes.HedgeIntent (ETH 1e18; gap = deltaBook + hedgePosition). */
+export interface HedgeIntent {
+  deltaBook: bigint;
+  hedgePosition: bigint;
+  gap: bigint;
+  band: bigint;
+  timestamp: bigint;
+}
+
+/** CuratedTypes.HedgeReport (`IHedgeReporter.latest()`; USDC 1e6, ETH 1e18). */
+export interface HedgeReport {
+  position: bigint;
+  equityUsdc: bigint;
+  marginBalanceUsdc: bigint;
+  fundingPaidUsdc: bigint;
+  cumulativeDepositsUsdc: bigint;
+  cumulativeWithdrawalsUsdc: bigint;
+  timestamp: bigint;
+  nonce: bigint;
+}
+
+/** CuratedTypes.RiskState (`IRiskEngine.riskState()`): cumulative counters. */
+export interface RiskState {
+  swapCount: bigint;
+  flaggedSwapCount: bigint;
+  flaggedVolumeUsdc: bigint;
+  unflaggedVolumeUsdc: bigint;
+  flaggedFeesUsdc: bigint;
+  unflaggedFeesUsdc: bigint;
+  oracleAlertCount: bigint;
+  oracleStaleCount: bigint;
+  failOpenCount: bigint;
+  deltaBook: bigint;
+  hedgePosition: bigint;
+  lastUpdate: bigint;
+}
+
+/** CuratedTypes.HookConfig (`ICuratedHook.config()`). */
+export interface HookConfig {
+  baseFee: number;
+  minFee: number;
+  maxFee: number;
+  maxMultiplierWad: bigint;
+  oracleAlertAge: bigint;
+  maxOracleAge: bigint;
+  oracleGas: bigint;
+  triggerGas: bigint;
+  riskGas: bigint;
+  maxPoolOracleDeviationBps: bigint;
+}
+
+/** CuratedTypes.GuardianState (`IGuardian.state()`). */
+export interface GuardianState {
+  surchargeMode: number;
+  fallbackActive: boolean;
+  depositsPaused: boolean;
+  exitMode: boolean;
+}
+
+/** Events added for the fees, hedge, safety and operator screens. */
+export type RiskEvent =
+  | { kind: "Alert"; code: number; value: bigint }
+  | { kind: "HedgeIntentRaised"; source: "hook" | "strategy"; intent: HedgeIntent }
+  | ({ kind: "HedgeReported" } & HedgeReport)
+  | { kind: "HedgePositionSet"; hedgePosition: bigint }
+  | {
+      kind: "PriceUpdated";
+      price: bigint;
+      lastMoveDirection: bigint;
+      lastMoveSizeBps: bigint;
+      signerCount: bigint;
+    }
+  | { kind: "UpdateHeld"; price: bigint; changeBps: bigint; allowedBps: bigint }
+  | { kind: "SurchargePausedSet"; paused: boolean };

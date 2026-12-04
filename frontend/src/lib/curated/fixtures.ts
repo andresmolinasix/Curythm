@@ -1,5 +1,5 @@
 import { parseEther, parseUnits, type Hex } from "viem";
-import type { ActivityEntry, NavBreakdown, OracleState, Position } from "./types";
+import type { ActivityEntry, HedgeIntent, HedgeReport, NavBreakdown, OracleState, Position, RiskState } from "./types";
 
 /**
  * Fixture data: the real lifecycle run (`test/e2e/Lifecycle.t.sol`, branch
@@ -107,6 +107,86 @@ export const FIXTURE_FRESH_WALLET = {
   routerAllowance: 0n,
 };
 
+/** Step 6: the hedge keeper shorts the step-5 gap; MockHedgeReporter records it (nonce 1) and forwards the position. */
+export const FIXTURE_HEDGE_REPORT: HedgeReport = {
+  position: -parseEther("1.21"),
+  equityUsdc: usdc("500"),
+  marginBalanceUsdc: usdc("500"),
+  fundingPaidUsdc: 0n,
+  cumulativeDepositsUsdc: usdc("500"),
+  cumulativeWithdrawalsUsdc: 0n,
+  timestamp: 0n, // fixture mode places it 105 s before the page opened (step 7 waited 100 s)
+  nonce: 1n,
+};
+
+/** Step 5 (printed): book delta 1.210 ETH, band 0.425 ETH, no hedge yet → intent. */
+export const FIXTURE_INTENT_STEP5: HedgeIntent = {
+  deltaBook: parseEther("1.21"),
+  hedgePosition: 0n,
+  gap: parseEther("1.21"),
+  band: parseEther("0.425"),
+  timestamp: 0n,
+};
+
+/**
+ * Step 7, the push out of range (derived): the range holds only USDC, so Δ_book = 0 and the gap is the full short
+ * (−1.210 ETH). Band = 0.5 × 8,598.93 USDC (the range's value at its upper edge) / 10,000 = 0.429946 ETH.
+ */
+export const FIXTURE_INTENT_OUT_OF_RANGE: HedgeIntent = {
+  deltaBook: 0n,
+  hedgePosition: -parseEther("1.21"),
+  gap: -parseEther("1.21"),
+  band: parseEther("0.429946"),
+  timestamp: 0n,
+};
+
+/**
+ * Step 7, right after the re-centre (derived; the strategy emits it after every re-centre, ARCHITECTURE §7): the new
+ * range holds 1.277169 ETH at 3,381 (= the ETH bought on the venue), the hedge is still −1.210, so the gap is
+ * +0.067169 ETH. Band = 0.5 × 8,623.87 / 10,000 = 0.431193 ETH: inside the band, so the keeper leaves the hedge.
+ */
+export const FIXTURE_INTENT_RECENTRE: HedgeIntent = {
+  deltaBook: parseEther("1.277169"),
+  hedgePosition: -parseEther("1.21"),
+  gap: parseEther("0.067169"),
+  band: parseEther("0.431193"),
+  timestamp: 0n,
+};
+
+/**
+ * RiskEngine counters after step 7. Fees as printed (12.00 flagged; 4.80 + 0.10 + 12.08 = 16.98 normal). Volume is
+ * the USDC side of each swap: 2,000 flagged; 1,595.20 + 32.07 + 4,027.94 = 5,655.21 normal (the last two derived).
+ */
+export const FIXTURE_RISK: Omit<RiskState, "deltaBook" | "hedgePosition" | "lastUpdate" | "flaggedFeesUsdc" | "unflaggedFeesUsdc"> = {
+  swapCount: 4n,
+  flaggedSwapCount: 1n,
+  flaggedVolumeUsdc: usdc("2000"),
+  unflaggedVolumeUsdc: usdc("5655.206096"),
+  oracleAlertCount: 0n,
+  oracleStaleCount: 0n,
+  failOpenCount: 0n,
+};
+
+/** Δ_book and band after the re-centre (see FIXTURE_INTENT_RECENTRE). */
+export const FIXTURE_DELTA_BOOK = FIXTURE_INTENT_RECENTRE.deltaBook;
+export const FIXTURE_BAND = FIXTURE_INTENT_RECENTRE.band;
+
+/** Hook, trigger and oracle parameters of the run. */
+export const FIXTURE_HOOK_CONFIG = {
+  baseFee: 3000,
+  minFee: 2400,
+  maxFee: 6000,
+  maxMultiplierWad: 2n * 10n ** 18n,
+  oracleAlertAge: 330n,
+  maxOracleAge: 360n,
+  maxPoolOracleDeviationBps: 10n,
+} as const;
+export const FIXTURE_TRIGGER = { window: 12n, moveBps: 5n, kWad: 2n * 10n ** 18n } as const;
+
+/** Before step 1: oracle and pool at 3,203.50 (tick −195,600), empty vault. */
+export const FIXTURE_GENESIS_PRICE = parseUnits("3203.5", 18);
+export const FIXTURE_GENESIS_TICK = -195_600;
+
 /** Events of the run, oldest first. `block` is the step number. */
 export const FIXTURE_HISTORY: ActivityEntry[] = [
   {
@@ -127,6 +207,13 @@ export const FIXTURE_HISTORY: ActivityEntry[] = [
       ethBought: parseEther("1.326005"),
       liquidityAdded: FIXTURE_FIRST_POSITION.liquidity,
     },
+  },
+  {
+    key: "s3-price",
+    block: 3n,
+    label: "Step 3",
+    // 2 of 3 signers; 3,203.50 → 3,205.74 (+7 bps).
+    event: { kind: "PriceUpdated", price: parseUnits("3205.74", 18), lastMoveDirection: 1n, lastMoveSizeBps: 7n, signerCount: 2n },
   },
   {
     key: "s4-buy",
@@ -162,16 +249,43 @@ export const FIXTURE_HISTORY: ActivityEntry[] = [
       reason: 0,
     },
   },
+  { key: "s5-intent", block: 5n, label: "Step 5", event: { kind: "HedgeIntentRaised", source: "hook", intent: FIXTURE_INTENT_STEP5 } },
+  {
+    key: "s6-report",
+    block: 6n,
+    label: "Step 6",
+    event: { kind: "HedgeReported", ...FIXTURE_HEDGE_REPORT },
+  },
+  { key: "s6-position", block: 6n, label: "Step 6", event: { kind: "HedgePositionSet", hedgePosition: FIXTURE_HEDGE_REPORT.position } },
+  {
+    key: "s6-sell",
+    block: 6n,
+    label: "Step 6",
+    // Sells 0.01 ETH after the hedge: base fee, no new intent (gap 0.00997 ETH inside the band).
+    // Derived: USDC out from L math at the step-5 pool price (3,216.83 → 3,215.68).
+    event: {
+      kind: "SwapClassified",
+      zeroForOne: true,
+      amount0: -parseEther("0.01"),
+      amount1: usdc("32.066096"),
+      feePips: 3000,
+      multiplierWad: 10n ** 18n,
+      flagged: false,
+      oracleAge: 1n,
+      reason: 0,
+    },
+  },
   {
     key: "s7-push",
     block: 7n,
     label: "Step 7",
-    // The large buy that pushes the price out of range (base fee; amounts derived from the 28.98 fees total).
+    // The large buy that pushes the price out of range (base fee). Derived: fee = 28.98 − 12.00 − 4.80 − 0.10 (the
+    // 0.01 ETH sell) = 12.08 → 4,027.94 USDC in; ETH out = the range's ETH at the step-6 price (L math), 1.219970.
     event: {
       kind: "SwapClassified",
       zeroForOne: false,
-      amount0: parseEther("1.2324"),
-      amount1: -usdc("4060"),
+      amount0: parseEther("1.21997"),
+      amount1: -usdc("4027.94"),
       feePips: 3000,
       multiplierWad: 10n ** 18n,
       flagged: false,
@@ -179,11 +293,19 @@ export const FIXTURE_HISTORY: ActivityEntry[] = [
       reason: 0,
     },
   },
+  { key: "s7-intent", block: 7n, label: "Step 7", event: { kind: "HedgeIntentRaised", source: "hook", intent: FIXTURE_INTENT_OUT_OF_RANGE } },
   {
     key: "s7-out",
     block: 7n,
     label: "Step 7",
     event: { kind: "OutOfRange", tick: -195_060, tickLower: -196_080, tickUpper: -195_120 },
+  },
+  {
+    key: "s7-price",
+    block: 7n,
+    label: "Step 7",
+    // 100 s later the bound allows 150 + 500 bps: the oracle follows the pool (+5.47%, recorded as a +500 bps move).
+    event: { kind: "PriceUpdated", price: FIXTURE_ORACLE_PRICE, lastMoveDirection: 1n, lastMoveSizeBps: 500n, signerCount: 2n },
   },
   {
     key: "s7-recentred",
@@ -201,5 +323,11 @@ export const FIXTURE_HISTORY: ActivityEntry[] = [
       swapAmountIn: usdc("4320.37"),
       swapAmountOut: parseEther("1.277169"),
     },
+  },
+  {
+    key: "s7-intent-recentre",
+    block: 7n,
+    label: "Step 7",
+    event: { kind: "HedgeIntentRaised", source: "strategy", intent: FIXTURE_INTENT_RECENTRE },
   },
 ];

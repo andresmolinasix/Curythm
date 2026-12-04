@@ -29,6 +29,10 @@ export const CURATED_ADDRESSES = {
   usdc: envAddress(process.env.NEXT_PUBLIC_CURATED_USDC),
   stateView: envAddress(process.env.NEXT_PUBLIC_CURATED_STATE_VIEW),
   swapRouter: envAddress(process.env.NEXT_PUBLIC_CURATED_SWAP_ROUTER),
+  riskEngine: envAddress(process.env.NEXT_PUBLIC_CURATED_RISK_ENGINE),
+  hedgeReporter: envAddress(process.env.NEXT_PUBLIC_CURATED_HEDGE_REPORTER),
+  trigger: envAddress(process.env.NEXT_PUBLIC_CURATED_TRIGGER),
+  guardian: envAddress(process.env.NEXT_PUBLIC_CURATED_GUARDIAN),
 } as const;
 
 export type CuratedContract = keyof typeof CURATED_ADDRESSES;

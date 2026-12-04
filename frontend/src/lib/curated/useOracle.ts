@@ -5,7 +5,7 @@ import { sqrtPriceX96ToPrice } from "@/lib/protocol/poolMath";
 import { curatedHookAbi, priceOracleAbi, stateViewAbi } from "./abis";
 import { CURATED_ADDRESSES, IS_FIXTURE, isConfigured } from "./addresses";
 import { oraclePriceToNumber } from "./math";
-import { useFixture } from "./store";
+import { fixtureOracleAgeS, fixturePoolSlot0, useFixture } from "./store";
 import type { OracleState } from "./types";
 import { clockStartedAt, useNow } from "./useClock";
 
@@ -21,6 +21,13 @@ export interface OracleView {
   poolPrice?: number;
   /** Clock time in seconds (0 during SSR), the reference for ages and countdowns. */
   nowSeconds: number;
+  /** Seconds since the oracle's last accepted update. */
+  ageSeconds?: number;
+  /**
+   * A4 `heldSince()` in seconds: 0 = nothing held. Undefined = not available (the deployed oracle predates A4, the
+   * call reverted, or it is still loading).
+   */
+  heldSince?: bigint;
 }
 
 /** Oracle state and the pool price, from fixtures or the chain. */
@@ -35,6 +42,12 @@ export function useOracle(): OracleView {
     abi: priceOracleAbi,
     functionName: "read",
     query: { enabled: chain && isConfigured("oracle"), refetchInterval: 1000 },
+  });
+  const heldRead = useReadContract({
+    address: CURATED_ADDRESSES.oracle,
+    abi: priceOracleAbi,
+    functionName: "heldSince",
+    query: { enabled: chain && isConfigured("oracle"), refetchInterval: 2000, retry: false },
   });
   const poolIdRead = useReadContract({
     address: CURATED_ADDRESSES.hook,
@@ -53,10 +66,12 @@ export function useOracle(): OracleView {
   if (IS_FIXTURE) {
     if (now === 0) return { status: "loading", nowSeconds };
     const moveAtMs = world.lastMoveAtMs ?? clockStartedAt() - 4000;
+    const ageSeconds = fixtureOracleAgeS(world, now);
+    const slot0 = fixturePoolSlot0(world);
     const oracle: OracleState = {
       price: world.oraclePrice,
       sqrtPriceX96: world.poolSqrtPriceX96,
-      timestamp: BigInt(nowSeconds), // the signers push every second
+      timestamp: BigInt(nowSeconds - ageSeconds), // the signers push every second unless the demo stops them
       lastMove: {
         timestamp: BigInt(Math.floor(moveAtMs / 1000)),
         direction: world.moveDirection,
@@ -67,10 +82,12 @@ export function useOracle(): OracleView {
       status: "ready",
       oracle,
       oraclePrice: oraclePriceToNumber(world.oraclePrice),
-      poolSqrtPriceX96: world.poolSqrtPriceX96,
-      poolTick: world.poolTick,
-      poolPrice: sqrtPriceX96ToPrice(world.poolSqrtPriceX96),
+      poolSqrtPriceX96: slot0.sqrtPriceX96,
+      poolTick: slot0.tick,
+      poolPrice: sqrtPriceX96ToPrice(slot0.sqrtPriceX96),
       nowSeconds,
+      ageSeconds,
+      heldSince: world.held ? BigInt(Math.floor(world.held.sinceMs / 1000)) : 0n,
     };
   }
 
@@ -83,5 +100,7 @@ export function useOracle(): OracleView {
     poolTick: slot0.data?.[1],
     poolPrice: slot0.data ? sqrtPriceX96ToPrice(slot0.data[0]) : undefined,
     nowSeconds,
+    ageSeconds: oracle && oracle.timestamp > 0n && nowSeconds ? Math.max(0, nowSeconds - Number(oracle.timestamp)) : undefined,
+    heldSince: heldRead.isSuccess ? heldRead.data : undefined,
   };
 }

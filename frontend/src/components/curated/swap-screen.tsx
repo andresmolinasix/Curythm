@@ -12,6 +12,7 @@ import { poolSwapTestAbi, strategyManagerAbi, testUsdcAbi } from "@/lib/curated/
 import { CURATED_ADDRESSES, IS_FIXTURE, isConfigured } from "@/lib/curated/addresses";
 import {
   FEE_REASON,
+  MAX_ORACLE_AGE_S,
   SURCHARGE_WINDOW_S,
   WAD,
   deviationBps,
@@ -51,7 +52,7 @@ function explain(q: FeeQuote, zeroForOne: boolean, m: LastMove | undefined, age:
     case FEE_REASON.ORACLE_FAILED:
       return { title: "Base fee", text: "The oracle couldn't be read, so the hook fails open to the base fee." };
     case FEE_REASON.ORACLE_STALE:
-      return { title: "Base fee", text: "The oracle price is older than 2 s, so the hook fails open to the base fee." };
+      return { title: "Base fee", text: `The oracle price is older than ${MAX_ORACLE_AGE_S} s, so the hook fails open to the base fee.` };
     case FEE_REASON.TRIGGER_FAILED:
       return { title: "Base fee", text: "The surcharge trigger couldn't be read, so the hook fails open to the base fee." };
     case FEE_REASON.SURCHARGE_PAUSED:
@@ -202,7 +203,7 @@ export function SwapScreen() {
       feePips: quote.feePips,
       multiplierWad: quote.multiplierWad,
       flagged: quote.multiplierWad > WAD,
-      oracleAge: 0n,
+      oracleAge: BigInt(o.ageSeconds ?? 0),
       reason: quote.reason,
     };
     swap.run({

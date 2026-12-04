@@ -4,7 +4,7 @@ import Image from "next/image";
 import { Check, FlaskConical, ShieldAlert } from "lucide-react";
 import { Panel } from "@/components/ui";
 import { IS_FIXTURE } from "@/lib/curated/addresses";
-import { formatInt, formatShares } from "@/lib/curated/math";
+import { ALERT, alertText, formatInt, formatShares, formatSignedEth, formatSignedUsdc } from "@/lib/curated/math";
 import type { ActivityEntry, CuratedEvent } from "@/lib/curated/types";
 import { unichainSepolia } from "@/lib/protocol/chain";
 import { formatEth, formatUsdc } from "@/lib/protocol/format";
@@ -113,8 +113,8 @@ export function GuardNotice({ what }: { what: string }) {
       <div>
         <p className="text-sm font-medium text-partial">Paused by the price safety guard</p>
         <p className="mt-1 text-sm leading-relaxed text-muted">
-          The oracle price is stale, or the pool price is too far from it, so the vault can&apos;t value its holdings
-          right now. {what} It resumes on its own once the next oracle update brings the two prices back together; your
+          The oracle price is stale, an oracle update is held by the change bound, or the pool price is too far from
+          the oracle, so the vault can&apos;t value its holdings right now. {what} It resumes on its own once the next oracle update brings the two prices back together; your
           shares are unaffected.
         </p>
       </div>
@@ -165,6 +165,37 @@ export function describeEvent(e: CuratedEvent): { text: string; tone?: string } 
         tone: e.flagged ? "text-partial" : undefined,
       };
     }
+    case "Alert": {
+      const a = alertText(e.code, e.value);
+      return { text: `${a.title}: ${a.text}`, tone: e.code === ALERT.ORACLE_AGE || e.code === ALERT.POOL_ORACLE_DEVIATION ? "text-partial" : "text-lapsed" };
+    }
+    case "HedgeIntentRaised": {
+      const i = e.intent;
+      const abs = i.gap < 0n ? -i.gap : i.gap;
+      return {
+        text: `Hedge intent from the ${e.source === "hook" ? "hook after a swap" : "strategy after the re-centre"}: book Δ ${formatSignedEth(i.deltaBook)} ETH, hedge ${formatSignedEth(i.hedgePosition)}, gap ${formatSignedEth(i.gap)} vs band ±${formatEth(i.band, 3)} ETH`,
+        tone: abs > i.band ? "text-partial" : "text-muted",
+      };
+    }
+    case "HedgeReported":
+      return {
+        text: `Hedge report #${e.nonce.toString()}: perp ${formatSignedEth(e.position)} ETH · equity ${formatSignedUsdc(e.equityUsdc)} · margin ${formatUsdc(e.marginBalanceUsdc)} · funding ${formatUsdc(e.fundingPaidUsdc)}`,
+        tone: "text-accent-ink",
+      };
+    case "HedgePositionSet":
+      return { text: `RiskEngine hedge position set to ${formatSignedEth(e.hedgePosition)} ETH` };
+    case "PriceUpdated":
+      return {
+        text: `Oracle price ${formatPrice(Number(e.price / 10n ** 14n) / 1e4)} · last move ${e.lastMoveDirection > 0n ? "+" : e.lastMoveDirection < 0n ? "−" : ""}${e.lastMoveSizeBps.toString()} bps · ${e.signerCount.toString()} signatures`,
+        tone: "text-accent-ink",
+      };
+    case "UpdateHeld":
+      return {
+        text: `Update to ${formatPrice(Number(e.price / 10n ** 14n) / 1e4)} held: ${e.changeBps.toString()} bps change > ${e.allowedBps.toString()} bps allowed now`,
+        tone: "text-partial",
+      };
+    case "SurchargePausedSet":
+      return { text: e.paused ? "Guardian switched the surcharge off: every swap pays the base fee" : "Surcharge switched back on", tone: e.paused ? "text-partial" : "text-active" };
   }
 }
 

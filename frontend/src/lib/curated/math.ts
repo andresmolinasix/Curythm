@@ -15,6 +15,39 @@ export const SURCHARGE_WINDOW_S = 12;
 export const MOVE_THRESHOLD_BPS = 5n;
 export const WAD = 10n ** 18n;
 
+/** Hook config of the demo run (`demoHookConfig()`): fee clamp, oracle ages, pool-vs-oracle alert. */
+export const MIN_FEE_PIPS = 2400;
+export const MAX_FEE_PIPS = 6000;
+export const ORACLE_ALERT_AGE_S = 330;
+export const MAX_ORACLE_AGE_S = 360;
+export const POOL_ORACLE_ALERT_BPS = 10;
+/** StrategyManager NAV guard (`RangeConfig.maxPoolOracleDeviationBps`). */
+export const NAV_GUARD_DEVIATION_BPS = 100;
+
+/** PriceOracle defaults: quorum 2 of 3 signers, change bound 150 bps + 5 bps/s, updates at most 60 s old. */
+export const ORACLE_QUORUM = 2;
+export const ORACLE_SIGNERS = 3;
+export const ORACLE_MAX_CHANGE_BPS = 150;
+export const ORACLE_RECOVERY_BPS_PER_S = 5;
+export const ORACLE_MAX_UPDATE_AGE_S = 60;
+
+/** RiskEngine: hedge band 0.5 ETH per 10,000 USDC of LP capital. */
+export const BAND_ETH_PER_10K_WAD = 5n * 10n ** 17n;
+
+/** ALERT_* (CuratedTypes.sol). */
+export const ALERT = {
+  ORACLE_AGE: 1,
+  ORACLE_STALE: 2,
+  ORACLE_FAILED: 3,
+  TRIGGER_FAILED: 4,
+  RISK_FAILED: 5,
+  POOL_ORACLE_DEVIATION: 6,
+} as const;
+
+/** SURCHARGE_MODE_* and SET_BY_* (CuratedTypes.sol). */
+export const SURCHARGE_MODE = { NORMAL: 0, REDUCED: 1, OFF: 2 } as const;
+export const SET_BY = { NONE: 0, MONITOR: 1, MULTISIG: 2 } as const;
+
 /** FEE_REASON_* (CuratedTypes.sol). */
 export const FEE_REASON = {
   BASE: 0,
@@ -106,8 +139,11 @@ export function quoteFeeFixture(
   lastMove: LastMove,
   nowSeconds: number,
   surchargePaused: boolean,
+  oracleAgeSeconds = 0,
 ): FeeQuote {
   const base: FeeQuote = { feePips: BASE_FEE_PIPS, multiplierWad: WAD, reason: FEE_REASON.BASE };
+  // beforeSwap order: oracle read → staleness → guardian pause → trigger.
+  if (oracleAgeSeconds > MAX_ORACLE_AGE_S) return { ...base, reason: FEE_REASON.ORACLE_STALE };
   if (surchargePaused) return { ...base, reason: FEE_REASON.SURCHARGE_PAUSED };
   if (!surchargeWindowOpen(lastMove, nowSeconds)) return base;
   const withMove = (lastMove.direction > 0n && !zeroForOne) || (lastMove.direction < 0n && zeroForOne);
@@ -176,4 +212,117 @@ export function safeParseUnits(value: string, decimals: number): bigint {
   } catch {
     return 0n;
   }
+}
+
+/** Signed ETH (1e18) with a sign and fixed decimals: "+1.210" / "−0.067". */
+export function formatSignedEth(raw: bigint, digits = 3): string {
+  const n = Number(formatUnits(raw, 18));
+  const sign = n > 0 ? "+" : n < 0 ? "−" : "";
+  return `${sign}${Math.abs(n).toFixed(digits)}`;
+}
+
+/** WAD multiplier as "×2.0". */
+export function formatMultiplier(wad: bigint, digits = 1): string {
+  return `×${(Number((wad * 1000n) / WAD) / 1000).toFixed(digits)}`;
+}
+
+/** Seconds as "45 s", "5 min 30 s", "2 h 4 min". */
+export function formatAge(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+/** Fee reason in plain words (SwapClassified.reason). */
+export function feeReasonText(reason: number): string {
+  switch (reason) {
+    case FEE_REASON.SURCHARGED:
+      return "Traded in the direction of a fresh oracle move";
+    case FEE_REASON.ORACLE_FAILED:
+      return "Oracle unreadable: base fee (fail-open)";
+    case FEE_REASON.ORACLE_STALE:
+      return `Oracle older than ${MAX_ORACLE_AGE_S} s: base fee (fail-open)`;
+    case FEE_REASON.TRIGGER_FAILED:
+      return "Trigger unreadable: base fee (fail-open)";
+    case FEE_REASON.SURCHARGE_PAUSED:
+      return "Surcharge switched off by the guardian";
+    default:
+      return "No fresh move in its direction: base fee";
+  }
+}
+
+/** ALERT_* code in plain words; `value` is the oracle age (codes 1, 2) or the deviation in bps (code 6). */
+export function alertText(code: number, value: bigint): { title: string; text: string } {
+  switch (code) {
+    case ALERT.ORACLE_AGE:
+      return { title: "Oracle getting old", text: `A swap saw an oracle price ${value.toString()} s old (alert at ${ORACLE_ALERT_AGE_S} s). Fees are still normal.` };
+    case ALERT.ORACLE_STALE:
+      return { title: "Oracle stale", text: `A swap saw an oracle price ${value.toString()} s old (limit ${MAX_ORACLE_AGE_S} s). The hook charged the base fee.` };
+    case ALERT.ORACLE_FAILED:
+      return { title: "Oracle unreadable", text: "The hook couldn't read the oracle and charged the base fee." };
+    case ALERT.TRIGGER_FAILED:
+      return { title: "Trigger unreadable", text: "The surcharge trigger failed and the hook charged the base fee." };
+    case ALERT.RISK_FAILED:
+      return { title: "Accounting skipped", text: "The RiskEngine call failed; this swap is missing from the counters. The swap itself went through." };
+    case ALERT.POOL_ORACLE_DEVIATION:
+      return { title: "Pool away from the oracle", text: `The pool price was ${value.toString()} bps from the oracle after a swap (alert above ${POOL_ORACLE_ALERT_BPS} bps).` };
+    default:
+      return { title: `Alert ${code}`, text: `Value ${value.toString()}` };
+  }
+}
+
+// --- Concentrated-liquidity math (floats; fixture simulation only) ------------------------------
+
+/** sqrt of the raw pool price (USDC 6 dec per ETH 18 dec) for a USDC-per-ETH price. */
+export function sqrtRaw(price: number): number {
+  return Math.sqrt(price / 1e12);
+}
+
+export function sqrtAtTick(tick: number): number {
+  return Math.pow(1.0001, tick / 2);
+}
+
+/** Token amounts of a single range at `price`: ETH (number) and USDC (number). */
+export function lpAmounts(liquidity: bigint, price: number, tickLower: number, tickUpper: number): { eth: number; usdc: number } {
+  const L = Number(liquidity);
+  const a = sqrtAtTick(tickLower);
+  const b = sqrtAtTick(tickUpper);
+  const s = Math.min(Math.max(sqrtRaw(price), a), b);
+  return { eth: (L * (1 / s - 1 / b)) / 1e18, usdc: (L * (s - a)) / 1e6 };
+}
+
+/** Liquidity that a range at `price` holds for `valueUsdc` (both tokens valued at `price`). */
+export function liquidityForValue(valueUsdc: number, price: number, tickLower: number, tickUpper: number): bigint {
+  const unit = lpAmounts(10n ** 18n, price, tickLower, tickUpper);
+  const perL = (unit.eth * price + unit.usdc) / 1e18;
+  return perL > 0 ? BigInt(Math.floor(valueUsdc / perL)) : 0n;
+}
+
+/** sqrtPriceX96 for a USDC-per-ETH price (float precision: display and the fixture world only). */
+export function priceToSqrtX96(price: number): bigint {
+  return BigInt(Math.round(sqrtRaw(price) * 2 ** 48)) * 2n ** 48n;
+}
+
+/** Number → raw units (rounded down). */
+export function toRaw(value: number, decimals: number): bigint {
+  if (!Number.isFinite(value)) return 0n;
+  const sign = value < 0 ? -1n : 1n;
+  const [w, f = ""] = Math.abs(value).toFixed(decimals).split(".");
+  return sign * (BigInt(w) * 10n ** BigInt(decimals) + BigInt((f || "0").padEnd(decimals, "0").slice(0, decimals)));
+}
+
+/** Hedge band (ETH 1e18) for an LP capital in USDC (1e6): band per 10k × capital / 10,000. */
+export function bandFor(capitalUsdc: bigint): bigint {
+  return (BAND_ETH_PER_10K_WAD * capitalUsdc) / 10_000_000_000n;
+}
+
+/** `targetRange()` of the demo policy: [floor(tick(P·(1 − below))), ceil(tick(P·(1 + above)))], aligned to spacing 60. */
+export function targetRangeFor(price: number, widthBelowBps: bigint, widthAboveBps: bigint) {
+  const below = 1 - Number(widthBelowBps) / 10_000;
+  const above = 1 + Number(widthAboveBps) / 10_000;
+  return {
+    tickLower: Math.floor(priceToTick(price * below) / 60) * 60,
+    tickUpper: Math.ceil(Math.ceil(Math.log((price * above) / 1e12) / Math.log(1.0001)) / 60) * 60,
+  };
 }

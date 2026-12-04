@@ -4,9 +4,10 @@ import type { AbiEvent } from "viem";
 import { useReadContracts } from "wagmi";
 import { curatedHookAbi, curatedVaultAbi, strategyManagerAbi } from "./abis";
 import { CURATED_ADDRESSES, IS_FIXTURE, isConfigured } from "./addresses";
-import { FIXTURE_HEDGE, FIXTURE_RANGE_CONFIG } from "./fixtures";
-import { priceToTick, oraclePriceToNumber } from "./math";
-import { fixtureNavTotal, useFixture } from "./store";
+import { FIXTURE_RANGE_CONFIG } from "./fixtures";
+import { oraclePriceToNumber, targetRangeFor } from "./math";
+import { fixtureGuard, fixtureNavTotal, useFixture } from "./store";
+import { useNow } from "./useClock";
 import type { ActivityEntry, NavBreakdown, Position, ReadStatus } from "./types";
 import { useCuratedLogs } from "./useCuratedLogs";
 
@@ -44,19 +45,16 @@ const STRATEGY_EVENTS = [
   ...curatedHookAbi.filter((x) => x.type === "event" && x.name === "OutOfRange"),
 ] as unknown as AbiEvent[];
 
-/** Fixture `targetRange()`: [floor(tick(P·(1 − below))), ceil(tick(P·(1 + above)))], aligned to spacing 60. */
 function fixtureTargetRange(price: number) {
-  const below = 1 - Number(FIXTURE_RANGE_CONFIG.widthBelowBps) / 10_000;
-  const above = 1 + Number(FIXTURE_RANGE_CONFIG.widthAboveBps) / 10_000;
-  return {
-    tickLower: Math.floor(priceToTick(price * below) / 60) * 60,
-    tickUpper: Math.ceil(Math.ceil(Math.log((price * above) / 1e12) / Math.log(1.0001)) / 60) * 60,
-  };
+  return targetRangeFor(price, FIXTURE_RANGE_CONFIG.widthBelowBps, FIXTURE_RANGE_CONFIG.widthAboveBps);
 }
+
+const STRATEGY_KINDS: string[] = ["DepositReceived", "IdleDeployed", "OutOfRange", "Recentred"];
 
 /** The strategy: NAV breakdown, the active range and the re-centre policy. */
 export function useStrategy(): StrategyView {
   const { world } = useFixture();
+  const now = useNow();
   const chain = !IS_FIXTURE && isConfigured("strategy");
   const strategy = { address: CURATED_ADDRESSES.strategy, abi: strategyManagerAbi } as const;
 
@@ -79,7 +77,7 @@ export function useStrategy(): StrategyView {
 
   if (IS_FIXTURE) {
     const w = world;
-    const guard = w.guardTripped;
+    const guard = fixtureGuard(w, now).tripped;
     const nav: NavBreakdown = {
       positionValue: w.positionValue,
       idleUsdc: w.idleUsdc,
@@ -99,9 +97,9 @@ export function useStrategy(): StrategyView {
       recentre: guard ? undefined : { needed: !inBand, reason: inBand ? 0 : 1 },
       rangeConfig: FIXTURE_RANGE_CONFIG,
       bufferTargetBps: w.bufferTargetBps,
-      hedge: FIXTURE_HEDGE,
+      hedge: w.hedgeReport ? { positionEth: w.hedgeReport.position, equityUsdc: w.hedgeReport.equityUsdc } : undefined,
       fees: { flaggedFeesUsdc: w.flaggedFeesUsdc, unflaggedFeesUsdc: w.unflaggedFeesUsdc },
-      activity: w.activity.filter((e) => !["Deposit", "Withdraw", "SwapClassified"].includes(e.event.kind)).reverse(),
+      activity: w.activity.filter((e) => STRATEGY_KINDS.includes(e.event.kind)).reverse(),
       activityStatus: "live",
     };
   }

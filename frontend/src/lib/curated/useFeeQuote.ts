@@ -27,6 +27,7 @@ export interface FeeQuoteView {
  * in fixture mode.
  */
 export function useFeeQuote(zeroForOne: boolean, amountSpecified: bigint): FeeQuoteView {
+  const { world } = useFixture();
   const oracle = useOracle();
   const chain = !IS_FIXTURE && isConfigured("hook");
   const read = useReadContract({
@@ -46,7 +47,7 @@ export function useFeeQuote(zeroForOne: boolean, amountSpecified: bigint): FeeQu
     if (!lastMove || !now) return { status: "loading", secondsLeft: 0 };
     return {
       status: "ready",
-      quote: quoteFeeFixture(zeroForOne, lastMove, now, false),
+      quote: quoteFeeFixture(zeroForOne, lastMove, now, world.surchargePaused, oracle.ageSeconds ?? 0),
       lastMove,
       moveAgeSeconds,
       secondsLeft,

@@ -5,7 +5,8 @@ import { useAccount, useReadContract, useReadContracts } from "wagmi";
 import { curatedVaultAbi, strategyManagerAbi, testUsdcAbi } from "./abis";
 import { CURATED_ADDRESSES, IS_FIXTURE, ZERO_ADDRESS, isConfigured } from "./addresses";
 import { maxRedeemFor, previewDeposit, previewRedeem } from "./math";
-import { fixtureNavTotal, useFixture } from "./store";
+import { fixtureGuard, fixtureNavTotal, useFixture } from "./store";
+import { useNow } from "./useClock";
 import type { ActivityEntry, ReadStatus } from "./types";
 import { useCuratedLogs } from "./useCuratedLogs";
 
@@ -39,6 +40,7 @@ const VAULT_EVENTS = curatedVaultAbi.filter((x): x is Extract<typeof x, { type: 
 /** The vault and the connected account's position in it. */
 export function useVault(): VaultView {
   const { world } = useFixture();
+  const now = useNow();
   const { address } = useAccount();
   const chain = !IS_FIXTURE && isConfigured("vault");
   const owner = address ?? ZERO_ADDRESS;
@@ -67,7 +69,7 @@ export function useVault(): VaultView {
   if (IS_FIXTURE) {
     const w = world;
     const nav = fixtureNavTotal(w);
-    const guard = w.guardTripped;
+    const guard = fixtureGuard(w, now).tripped;
     const maxRedeem = guard ? 0n : maxRedeemFor(w.wallet.shares, w.idleUsdc, nav, w.totalSupply);
     const owed = previewRedeem(w.wallet.shares, nav, w.totalSupply);
     return {
@@ -127,6 +129,7 @@ export function useVault(): VaultView {
  */
 export function useVaultPreview(kind: "deposit" | "redeem", amount: bigint): bigint | undefined {
   const { world } = useFixture();
+  const now = useNow();
   const chain = !IS_FIXTURE && isConfigured("vault");
   const read = useReadContract({
     address: CURATED_ADDRESSES.vault,
@@ -137,7 +140,7 @@ export function useVaultPreview(kind: "deposit" | "redeem", amount: bigint): big
   });
   if (amount === 0n) return 0n;
   if (IS_FIXTURE) {
-    if (world.guardTripped) return undefined;
+    if (fixtureGuard(world, now).tripped) return undefined;
     const nav = fixtureNavTotal(world);
     return kind === "deposit" ? previewDeposit(amount, nav, world.totalSupply) : previewRedeem(amount, nav, world.totalSupply);
   }

@@ -268,6 +268,8 @@ export const priceOracleAbi = [
     inputs: [u256("maxAge")],
     outputs: [{ name: "", type: "bool" }],
   },
+  /** A4 (design/changes/A4-held-update.md): 0 = nothing held. Reverts on an oracle deployed before A4. */
+  { type: "function", name: "heldSince", stateMutability: view, inputs: [], outputs: [u256()] },
 ] as const;
 
 // --- Uniswap v4 periphery: StateView (pool price) and PoolSwapTest (swaps) ------------
@@ -344,4 +346,245 @@ export const testUsdcAbi = [
     inputs: [addr("to"), u256("amount")],
     outputs: [],
   },
+] as const;
+
+// --- Fees, hedge, safety and operator screens --------------------------------------------
+
+const hedgeIntent = {
+  name: "intent",
+  type: "tuple",
+  internalType: "struct HedgeIntent",
+  components: [
+    { name: "deltaBook", type: "int256" },
+    { name: "hedgePosition", type: "int256" },
+    { name: "gap", type: "int256" },
+    { name: "band", type: "uint256" },
+    { name: "timestamp", type: "uint256" },
+  ],
+} as const;
+
+const hedgeReport = {
+  name: "r",
+  type: "tuple",
+  internalType: "struct HedgeReport",
+  components: [
+    { name: "position", type: "int256" },
+    { name: "equityUsdc", type: "int256" },
+    { name: "marginBalanceUsdc", type: "uint256" },
+    { name: "fundingPaidUsdc", type: "uint256" },
+    { name: "cumulativeDepositsUsdc", type: "uint256" },
+    { name: "cumulativeWithdrawalsUsdc", type: "uint256" },
+    { name: "timestamp", type: "uint256" },
+    { name: "nonce", type: "uint256" },
+  ],
+} as const;
+
+const recentreParams = {
+  name: "params",
+  type: "tuple",
+  internalType: "struct RecentreParams",
+  components: [
+    { name: "minAmountOut", type: "uint256" },
+    { name: "swapData", type: "bytes" },
+    { name: "deadline", type: "uint256" },
+  ],
+} as const;
+
+const priceUpdate = {
+  name: "u",
+  type: "tuple",
+  internalType: "struct PriceUpdate",
+  components: oracleState.components,
+} as const;
+
+/** ICuratedEvents.HedgeIntentRaised: emitted by the hook (afterSwap) and the StrategyManager (after a re-centre). */
+export const hedgeIntentEventAbi = [
+  { type: "event", name: "HedgeIntentRaised", inputs: [{ ...hedgeIntent, indexed: false }] },
+] as const;
+
+/** ICuratedHook: config, guardian levers and the events the safety screen lists. */
+export const curatedHookRiskAbi = [
+  {
+    type: "function",
+    name: "config",
+    stateMutability: view,
+    inputs: [],
+    outputs: [
+      {
+        name: "",
+        type: "tuple",
+        internalType: "struct HookConfig",
+        components: [
+          { name: "baseFee", type: "uint24" },
+          { name: "minFee", type: "uint24" },
+          { name: "maxFee", type: "uint24" },
+          { name: "maxMultiplierWad", type: "uint256" },
+          { name: "oracleAlertAge", type: "uint256" },
+          { name: "maxOracleAge", type: "uint256" },
+          { name: "oracleGas", type: "uint256" },
+          { name: "triggerGas", type: "uint256" },
+          { name: "riskGas", type: "uint256" },
+          { name: "maxPoolOracleDeviationBps", type: "uint256" },
+        ],
+      },
+    ],
+  },
+  { type: "function", name: "surchargePaused", stateMutability: view, inputs: [], outputs: [{ name: "", type: "bool" }] },
+  {
+    type: "event",
+    name: "Alert",
+    inputs: [
+      { name: "poolId", type: "bytes32", indexed: true },
+      { name: "code", type: "uint8", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+  { type: "event", name: "SurchargePausedSet", inputs: [{ name: "paused", type: "bool", indexed: false }] },
+  { type: "event", name: "MaxMultiplierSet", inputs: [{ name: "maxMultiplierWad", type: "uint256", indexed: false }] },
+] as const;
+
+/** IPriceOracle parameters, PriceOracle extras (signerCount, recovery, update age), A4 heldSince, update path. */
+export const priceOracleSafetyAbi = [
+  { type: "function", name: "quorum", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "maxChangeBps", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "maxUpdateAge", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "recoveryRateBps", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "signerCount", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "hashUpdate", stateMutability: view, inputs: [priceUpdate], outputs: [{ name: "", type: "bytes32" }] },
+  {
+    type: "function",
+    name: "update",
+    stateMutability: nonpayable,
+    inputs: [priceUpdate, { name: "signatures", type: "bytes[]" }],
+    outputs: [],
+  },
+  {
+    type: "event",
+    name: "PriceUpdated",
+    inputs: [
+      { name: "price", type: "uint256", indexed: false },
+      { name: "sqrtPriceX96", type: "uint256", indexed: false },
+      { name: "timestamp", type: "uint256", indexed: false },
+      { name: "lastMoveTimestamp", type: "uint256", indexed: false },
+      { name: "lastMoveDirection", type: "int256", indexed: false },
+      { name: "lastMoveSizeBps", type: "uint256", indexed: false },
+      { name: "signerCount", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "UpdateHeld",
+    inputs: [
+      { name: "price", type: "uint256", indexed: false },
+      { name: "timestamp", type: "uint256", indexed: false },
+      { name: "changeBps", type: "uint256", indexed: false },
+      { name: "allowedBps", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** IRiskEngine. */
+export const riskEngineAbi = [
+  {
+    type: "function",
+    name: "riskState",
+    stateMutability: view,
+    inputs: [],
+    outputs: [
+      {
+        name: "",
+        type: "tuple",
+        internalType: "struct RiskState",
+        components: [
+          { name: "swapCount", type: "uint256" },
+          { name: "flaggedSwapCount", type: "uint256" },
+          { name: "flaggedVolumeUsdc", type: "uint256" },
+          { name: "unflaggedVolumeUsdc", type: "uint256" },
+          { name: "flaggedFeesUsdc", type: "uint256" },
+          { name: "unflaggedFeesUsdc", type: "uint256" },
+          { name: "oracleAlertCount", type: "uint256" },
+          { name: "oracleStaleCount", type: "uint256" },
+          { name: "failOpenCount", type: "uint256" },
+          { name: "deltaBook", type: "int256" },
+          { name: "hedgePosition", type: "int256" },
+          { name: "lastUpdate", type: "uint256" },
+        ],
+      },
+    ],
+  },
+  { type: "function", name: "hedgeBand", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "bandEthPer10kWad", stateMutability: view, inputs: [], outputs: [u256()] },
+  {
+    type: "function",
+    name: "deltaBookAt",
+    stateMutability: view,
+    inputs: [{ name: "sqrtPriceX96", type: "uint160" }],
+    outputs: [{ name: "", type: "int256" }],
+  },
+  { type: "event", name: "HedgePositionSet", inputs: [{ name: "hedgePosition", type: "int256", indexed: false }] },
+] as const;
+
+/** IHedgeReporter (the demo deploys MockHedgeReporter: `report` takes an empty signature). */
+export const hedgeReporterAbi = [
+  { type: "function", name: "latest", stateMutability: view, inputs: [], outputs: [{ ...hedgeReport, name: "" }] },
+  { type: "function", name: "maxReportAge", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "isStale", stateMutability: view, inputs: [], outputs: [{ name: "", type: "bool" }] },
+  {
+    type: "function",
+    name: "report",
+    stateMutability: nonpayable,
+    inputs: [hedgeReport, { name: "signature", type: "bytes" }],
+    outputs: [],
+  },
+  {
+    type: "event",
+    name: "HedgeReported",
+    inputs: [
+      { name: "position", type: "int256", indexed: false },
+      { name: "equityUsdc", type: "int256", indexed: false },
+      { name: "marginBalanceUsdc", type: "uint256", indexed: false },
+      { name: "fundingPaidUsdc", type: "uint256", indexed: false },
+      { name: "cumulativeDepositsUsdc", type: "uint256", indexed: false },
+      { name: "cumulativeWithdrawalsUsdc", type: "uint256", indexed: false },
+      { name: "timestamp", type: "uint256", indexed: false },
+      { name: "nonce", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** TimeWindowTrigger views (not in IToxicityTrigger). */
+export const timeWindowTriggerAbi = [
+  { type: "function", name: "window", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "moveBps", stateMutability: view, inputs: [], outputs: [u256()] },
+  { type: "function", name: "kWad", stateMutability: view, inputs: [], outputs: [u256()] },
+] as const;
+
+/** IGuardian. */
+export const guardianAbi = [
+  {
+    type: "function",
+    name: "state",
+    stateMutability: view,
+    inputs: [],
+    outputs: [
+      {
+        name: "",
+        type: "tuple",
+        internalType: "struct GuardianState",
+        components: [
+          { name: "surchargeMode", type: "uint8" },
+          { name: "fallbackActive", type: "bool" },
+          { name: "depositsPaused", type: "bool" },
+          { name: "exitMode", type: "bool" },
+        ],
+      },
+    ],
+  },
+  { type: "function", name: "setBy", stateMutability: view, inputs: [{ name: "flag", type: "uint8" }], outputs: [{ name: "", type: "uint8" }] },
+] as const;
+
+/** StrategyManager keeper calls used by the operator routes. */
+export const strategyKeeperAbi = [
+  { type: "function", name: "deployIdle", stateMutability: nonpayable, inputs: [recentreParams], outputs: [] },
+  { type: "function", name: "recentre", stateMutability: nonpayable, inputs: [recentreParams], outputs: [] },
 ] as const;

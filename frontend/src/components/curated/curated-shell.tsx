@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeftRight, Target, Vault } from "lucide-react";
+import { ArrowLeftRight, Percent, Scale, ShieldCheck, SlidersHorizontal, Target, Vault } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import { BrandMark } from "@/components/brand-mark";
 import { CuratedTicker } from "@/components/curated/curated-ticker";
@@ -13,6 +13,10 @@ export const CURATED_NAV = [
   { href: "/vault", label: "Vault", short: "Vault", icon: Vault },
   { href: "/strategy", label: "Strategy", short: "Strategy", icon: Target },
   { href: "/swap", label: "Swap", short: "Swap", icon: ArrowLeftRight },
+  { href: "/fees", label: "Fees and toxic flow", short: "Fees", icon: Percent },
+  { href: "/hedge", label: "Hedge", short: "Hedge", icon: Scale },
+  { href: "/safety", label: "Oracle and safety", short: "Safety", icon: ShieldCheck },
+  { href: "/operator", label: "Demo operator", short: "Operator", icon: SlidersHorizontal, demo: true },
 ] as const;
 
 /**
@@ -33,8 +37,10 @@ export function CuratedShell({ children }: { children: React.ReactNode }) {
         </Link>
 
         <nav className="flex flex-1 flex-col gap-1 p-2.5 pt-4 xl:p-3 xl:pt-4" aria-label="Main">
-          {CURATED_NAV.map(({ href, label, icon: Icon }) => {
+          {CURATED_NAV.map((item) => {
+            const { href, label, icon: Icon } = item;
             const active = pathname.startsWith(href);
+            const demo = "demo" in item;
             return (
               <Link
                 key={href}
@@ -43,11 +49,17 @@ export function CuratedShell({ children }: { children: React.ReactNode }) {
                 title={label}
                 className={cn(
                   "group flex h-10 items-center justify-center gap-3 rounded-xl px-2.5 text-sm transition-colors xl:justify-start",
+                  demo && "mt-3 border border-dashed border-partial/40",
                   active ? "bg-lavender font-medium text-graphite" : "text-muted hover:bg-raised hover:text-text",
                 )}
               >
                 <Icon className="size-[1.1rem] shrink-0" strokeWidth={active ? 2.2 : 1.8} />
                 <span className="hidden xl:inline">{label}</span>
+                {demo ? (
+                  <span className={cn("ml-auto hidden rounded-md px-1.5 py-0.5 text-[0.6rem] font-medium xl:inline", active ? "bg-graphite/10 text-graphite" : "bg-partial/10 text-partial")}>
+                    demo
+                  </span>
+                ) : null}
               </Link>
             );
           })}
@@ -81,7 +93,7 @@ export function CuratedShell({ children }: { children: React.ReactNode }) {
       {/* Phone tab bar */}
       <nav
         aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-line bg-ink/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-7 border-t border-line bg-ink/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur md:hidden"
       >
         {CURATED_NAV.map(({ href, short, icon: Icon }) => {
           const active = pathname.startsWith(href);
@@ -91,7 +103,7 @@ export function CuratedShell({ children }: { children: React.ReactNode }) {
               href={href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex flex-col items-center gap-1 rounded-xl py-1.5 text-[0.66rem]",
+                "flex flex-col items-center gap-1 rounded-xl py-1.5 text-[0.58rem]",
                 active ? "bg-lavender text-graphite" : "text-muted",
               )}
             >

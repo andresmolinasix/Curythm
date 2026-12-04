@@ -3,8 +3,99 @@
 import { RotateCcw } from "lucide-react";
 import { Button, Panel } from "@/components/ui";
 import { IS_FIXTURE } from "@/lib/curated/addresses";
-import { useFixture } from "@/lib/curated/store";
+import { MAX_ORACLE_AGE_S, ORACLE_ALERT_AGE_S } from "@/lib/curated/math";
+import { fixtureOracleAgeS, useFixture } from "@/lib/curated/store";
+import { useNow } from "@/lib/curated/useClock";
 import { cn } from "@/lib/utils";
+
+function Segmented<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div>
+      <p className="eyebrow mb-1.5">{label}</p>
+      <div role="radiogroup" aria-label={label} className="grid gap-1 rounded-full border border-line p-1" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+        {options.map(([v, text]) => (
+          <button
+            key={String(v)}
+            type="button"
+            role="radio"
+            aria-checked={value === v}
+            onClick={() => onChange(v)}
+            className={cn(
+              "tnum h-8 rounded-full px-2 text-[0.7rem] font-medium transition-colors",
+              value === v ? "bg-lavender text-graphite" : "text-muted hover:text-text",
+            )}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Oracle, pool and guardian switches: every curated screen reads the same world, so all of them react. */
+function SafetyControls() {
+  const { world, dispatch } = useFixture();
+  const now = useNow();
+  const age = fixtureOracleAgeS(world, now);
+  const ageMode = age > MAX_ORACLE_AGE_S ? "stale" : age > ORACLE_ALERT_AGE_S ? "alert" : "fresh";
+  const heldLeft = world.held ? Math.max(0, Math.ceil((world.held.releaseAtMs - now) / 1000)) : 0;
+  return (
+    <div className="space-y-3 border-t border-line pt-3">
+      <Segmented
+        label={`Oracle age · now ${age} s`}
+        value={ageMode}
+        options={[
+          ["fresh", "Fresh"],
+          ["alert", `${ORACLE_ALERT_AGE_S + 1} s · alert`],
+          ["stale", `${MAX_ORACLE_AGE_S + 1} s · stale`],
+        ]}
+        onChange={(m) =>
+          dispatch({
+            type: "oracleFrozen",
+            atMs: m === "fresh" ? null : Date.now() - ((m === "alert" ? ORACLE_ALERT_AGE_S : MAX_ORACLE_AGE_S) + 1) * 1000,
+          })
+        }
+      />
+      <Segmented
+        label="Pool vs oracle"
+        value={world.poolOffsetBps}
+        options={[
+          [0, "On the oracle"],
+          [15, "+15 bps · alert"],
+          [120, "+120 bps · guard"],
+        ]}
+        onChange={(bps) => dispatch({ type: "poolOffset", bps })}
+      />
+      <Toggle
+        label="Hold an update (+3%)"
+        hint={
+          world.held
+            ? `Held: ${world.held.changeBps} bps > ${world.held.allowedBps} bps allowed. NAV is paused; the bound admits it in ${heldLeft} s.`
+            : "The change bound (150 bps + 5 bps/s) holds the update and sets heldSince. Admitted after 30 s."
+        }
+        checked={Boolean(world.held)}
+        onChange={(on) => dispatch(on ? { type: "hold", atMs: Date.now(), changeBps: 300 } : { type: "release", atMs: Date.now() })}
+      />
+      <Toggle
+        label="Guardian: surcharge off"
+        hint="hook.setSurchargePaused(true): every swap pays the base fee."
+        checked={world.surchargePaused}
+        onChange={(paused) => dispatch({ type: "surchargePaused", paused })}
+      />
+    </div>
+  );
+}
 
 function Toggle({
   label,
@@ -37,7 +128,15 @@ function Toggle({
 }
 
 /** Fixture mode only: switch between the states the screens must handle. */
-export function DemoControls({ className, showDeposits = true }: { className?: string; showDeposits?: boolean }) {
+export function DemoControls({
+  className,
+  showDeposits = true,
+  showSafety = true,
+}: {
+  className?: string;
+  showDeposits?: boolean;
+  showSafety?: boolean;
+}) {
   const { world, dispatch } = useFixture();
   if (!IS_FIXTURE) return null;
 
@@ -83,14 +182,15 @@ export function DemoControls({ className, showDeposits = true }: { className?: s
         {showDeposits ? (
           <Toggle
             label="Pause deposits"
-            hint="The guardian's switch. Redemptions are never paused."
+            hint="Guardian.pauseDeposits (set by the multisig). Redemptions are never paused."
             checked={world.depositsPaused}
             onChange={(paused) => dispatch({ type: "depositsPaused", paused })}
           />
         ) : null}
+        {showSafety ? <SafetyControls /> : null}
       </div>
       <p className="mt-3 text-xs leading-relaxed text-faint">
-        Numbers come from the lifecycle run (after the re-centre). Writes are simulated in this browser and reset on reload.
+        Numbers come from the lifecycle run (after the re-centre). Writes and switches are simulated in this browser, shared by every screen, and reset on reload.
       </p>
     </Panel>
   );

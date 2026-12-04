@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { AbiEvent, Address, Hex, Log } from "viem";
 import { usePublicClient } from "wagmi";
 import { unichainSepolia } from "@/lib/protocol/chain";
-import { IS_FIXTURE } from "./addresses";
+import { CURATED_ADDRESSES, IS_FIXTURE } from "./addresses";
 import type { ActivityEntry, CuratedEvent } from "./types";
 
 const LOOKBACK_BLOCKS = 10_000n;
@@ -52,6 +52,40 @@ function toEvent(log: DecodedLog): CuratedEvent | null {
         oracleAge: a.oracleAge,
         reason: a.reason,
       };
+    case "Alert":
+      return { kind: "Alert", code: Number(a.code), value: a.value };
+    case "HedgeIntentRaised":
+      return {
+        kind: "HedgeIntentRaised",
+        source: log.address?.toLowerCase() === CURATED_ADDRESSES.strategy.toLowerCase() ? "strategy" : "hook",
+        intent: a.intent,
+      };
+    case "HedgeReported":
+      return {
+        kind: "HedgeReported",
+        position: a.position,
+        equityUsdc: a.equityUsdc,
+        marginBalanceUsdc: a.marginBalanceUsdc,
+        fundingPaidUsdc: a.fundingPaidUsdc,
+        cumulativeDepositsUsdc: a.cumulativeDepositsUsdc,
+        cumulativeWithdrawalsUsdc: a.cumulativeWithdrawalsUsdc,
+        timestamp: a.timestamp,
+        nonce: a.nonce,
+      };
+    case "HedgePositionSet":
+      return { kind: "HedgePositionSet", hedgePosition: a.hedgePosition };
+    case "PriceUpdated":
+      return {
+        kind: "PriceUpdated",
+        price: a.price,
+        lastMoveDirection: a.lastMoveDirection,
+        lastMoveSizeBps: a.lastMoveSizeBps,
+        signerCount: a.signerCount,
+      };
+    case "UpdateHeld":
+      return { kind: "UpdateHeld", price: a.price, changeBps: a.changeBps, allowedBps: a.allowedBps };
+    case "SurchargePausedSet":
+      return { kind: "SurchargePausedSet", paused: a.paused };
     default:
       return null;
   }
