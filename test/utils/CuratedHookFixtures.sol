@@ -8,6 +8,8 @@ import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.so
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+import {VmSafe} from "forge-std/Vm.sol";
+
 import {CuratedHook} from "../../src/CuratedHook.sol";
 import {HookConfig, SwapRecord} from "../../src/interfaces/CuratedTypes.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
@@ -35,6 +37,17 @@ abstract contract CuratedHookFixtures is Fixtures {
     MockLiquidityStrategy internal strategy;
     /// @notice IStrategyManager view mock (not registered on the hook).
     MockStrategyManager internal strategyViews;
+
+    /// @notice riskGas used under `forge coverage` only (see `_coverageRiskHeadroom`). The unoptimized, instrumented
+    ///         coverage build measured (2026-12-04, uncapped, in a swap): MockRiskEngine.recordSwap up to 84,044, the
+    ///         real C2 RiskEngine 63,354, MockPriceOracle.read 19,919, MockToxicityTrigger.multiplier 8,634: Σ 112k,
+    ///         above the Σ caps ≈ 96k that MAX_INTEGRATOR_MARGIN allows, so no config the hook accepts fits. 2 × the
+    ///         worst measured riskGas cost, rounded up.
+    uint256 internal constant COVERAGE_RISK_GAS = 170_000;
+    /// @dev CuratedHook storage: slot C = (IRiskEngine riskEngine, uint24 riskGas, uint64 maxMultiplierWad)
+    ///      (`forge inspect CuratedHook storageLayout`). `_forceRiskGas` checks the layout through config().
+    uint256 private constant HOOK_SLOT_C = 3;
+    uint256 private constant RISK_GAS_SHIFT = 160;
 
     /// @notice Default HookConfig for tests against the MOCKS: base 3000 pips, fees clamped to [2400, 6000]
     ///         (0.8x–2x), k = 2.0, oracle alert 330 s < hard max 360 s, pool-vs-oracle alert at 10 bps.
@@ -147,5 +160,32 @@ abstract contract CuratedHookFixtures is Fixtures {
                 feeReason: 1
             })
         );
+    }
+
+    /// @notice Under `forge coverage` only: raises the hook's riskGas to COVERAGE_RISK_GAS so the coverage build's
+    ///         instrumentation doesn't push recordSwap out of gas (a fail-open RISK_FAILED alert the tests don't
+    ///         expect). `forge test`, the gas tests and the production caps are unaffected. Call after the last
+    ///         setConfig of a setUp.
+    /// @dev Bypasses `_checkConfig` on purpose (the margin bound is exactly what the coverage build can't meet), so
+    ///      it writes storage instead of calling setConfig. Never restructure the hook for the coverage tool.
+    function _coverageRiskHeadroom() internal {
+        if (vm.isContext(VmSafe.ForgeContext.Coverage)) _forceRiskGas(COVERAGE_RISK_GAS);
+    }
+
+    /// @notice Writes `riskGas` into the hook's slot C, bypassing `_checkConfig`; reverts unless config() then
+    ///         returns `riskGas` with every other field and the RiskEngine target unchanged (storage-layout check).
+    function _forceRiskGas(uint256 riskGas) internal {
+        require(riskGas != 0 && riskGas <= type(uint24).max, "riskGas width");
+        HookConfig memory before = curatedHook.config();
+        address engineBefore = address(curatedHook.riskEngine());
+        bytes32 slot = bytes32(HOOK_SLOT_C);
+        uint256 word = uint256(vm.load(address(curatedHook), slot));
+        word = (word & ~(uint256(type(uint24).max) << RISK_GAS_SHIFT)) | (riskGas << RISK_GAS_SHIFT);
+        vm.store(address(curatedHook), slot, bytes32(word));
+
+        HookConfig memory afterForce = curatedHook.config();
+        before.riskGas = riskGas;
+        require(keccak256(abi.encode(afterForce)) == keccak256(abi.encode(before)), "slot C layout changed");
+        require(address(curatedHook.riskEngine()) == engineBefore, "slot C layout changed");
     }
 }
