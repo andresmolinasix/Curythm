@@ -51,7 +51,8 @@ export function createSimStore<S extends { t: number }, A>(opts: {
   let pending: A | undefined;
   const listeners = new Set<() => void>();
   const rng = mulberry32(opts.seed);
-  const nowS = () => Math.floor(Date.now() / 1000);
+  let offset = 0; // seconds skipped ahead with `advance`
+  const nowS = () => Math.floor(Date.now() / 1000) + offset;
 
   const tick = () => {
     const target = nowS();
@@ -87,6 +88,15 @@ export function createSimStore<S extends { t: number }, A>(opts: {
     /** Queue a demo action; it runs in the next simulated second. */
     dispatch(action: A) {
       pending = action;
+    },
+    /** Demo only: simulate the next `seconds` at once, then keep running from there. */
+    advance(seconds: number) {
+      if (!state) return;
+      let s = state;
+      for (let i = 0; i < seconds; i++) s = opts.step(s, rng, undefined);
+      offset += seconds;
+      state = s;
+      listeners.forEach((l) => l());
     },
   };
 }

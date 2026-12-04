@@ -527,7 +527,7 @@ function AmountInput({
             const v = e.target.value.replace(",", ".");
             if (/^\d*\.?\d*$/.test(v)) onChange(v);
           }}
-          className="readout min-w-0 flex-1 bg-transparent text-[1.75rem] outline-none placeholder:text-faint"
+          className="readout min-w-0 flex-1 bg-transparent text-[1.75rem] outline-none! placeholder:text-faint"
         />
         <span className="flex items-center gap-2 rounded-full bg-raised py-1 pl-1 pr-3 text-sm font-medium">
           <Image src={icon} alt="" width={22} height={22} className="rounded-full" />

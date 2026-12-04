@@ -35,6 +35,10 @@
   /** The live price marker and other "now" signals. */
   --color-pulse: #dcd5ff;
 
+  /** Chart series: series-a is the 0.05% pool, series-b the 0.30% pool. Validated as a pair on the dark surface. */
+  --color-series-a: #9b5dff;
+  --color-series-b: #3aa9c4;
+
   --color-active: #5fd4a0;
   --color-partial: #f2c14e;
   --color-lapsed: #ff7366;
