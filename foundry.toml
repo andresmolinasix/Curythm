@@ -78,15 +78,16 @@ out = "out-coverage"
 cache_path = "cache-coverage"
 
 # Historical replay (Lane H): reads fixtures, may call the Python pipeline through ffi.
+# Forge replay harness (H2). Tests live in replay/forge/, which only this profile compiles (same pattern as diff/).
+# No ffi: replay/ci_replay.sh regenerates the JSON chunks from the committed events into replay/out/ first.
 [profile.replay]
-ffi = true
+test = "replay/forge"
 fs_permissions = [
   { access = "read", path = "./out" },
-  { access = "read", path = "./replay/fixtures" },
+  { access = "read", path = "./test/fixtures" },
   { access = "read-write", path = "./replay/out" },
 ]
 gas_limit = "18446744073709551615"
-match_path = "test/replay/**"
 
 # Differential fuzz against the Python references in test/reference/ through ffi (C1). CI runs it.
 # Tests live in the top-level diff/ folder, which only this profile compiles (no exclusion globs elsewhere).
