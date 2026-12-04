@@ -167,9 +167,8 @@ contract RolesTest is CuratedHookFixtures, RoleMatrix {
 
     /// @notice Post-D5 rule (design/changes/F1.md §2.3, H-a, approved 2026-12-03): the Guardian contract may also
     ///         relax (unpause, raise k within bounds); provenance is enforced in the Guardian, not the hook.
-    ///         SKIPPED until D5 merges (F1 follow-up: remove the skip).
+    ///         Un-skipped in F2b (D5 merged).
     function test_hook_guardianRelaxes_postD5() public {
-        vm.skip(true);
         vm.startPrank(address(guardianContract));
         curatedHook.setSurchargePaused(true);
         curatedHook.setMaxMultiplier(1.5e18);
@@ -181,9 +180,8 @@ contract RolesTest is CuratedHookFixtures, RoleMatrix {
     }
 
     /// @notice Post-D5 rule: the Guardian contract may set any multiplier in [1e18, 2e18], whatever the current cap;
-    ///         outside the bounds → ParameterOutOfBounds. SKIPPED until D5 merges (F1 follow-up).
+    ///         outside the bounds → ParameterOutOfBounds. Un-skipped in F2b (D5 merged).
     function testFuzz_hook_guardianMultiplier_postD5(uint256 current, uint256 next) public {
-        vm.skip(true);
         current = bound(current, 1e18, 2e18);
         vm.prank(timelock);
         curatedHook.setMaxMultiplier(current);

@@ -18,9 +18,9 @@ import {GovernanceFixtures} from "../utils/GovernanceFixtures.sol";
 ///         (schedule → 48 h → execute), applies in-range values and reverts out-of-range ones with the setter's own
 ///         error. A reverted operation changes nothing and stays Ready (re-executing it can never succeed while the
 ///         value is out of range). Being the admin does not widen any bound.
-/// @dev Fuzz inputs are bounded to a window around each range so both sides are hit on most runs. Setters whose
-///      bounds are still being written (hook gas caps, `maxOracleAge` ≤ 900 s, pool/oracle deviation: D5) are listed
-///      in design/timelock.md §4; the hook config fuzz stays inside values that are valid before and after D5.
+/// @dev Fuzz inputs are bounded to a window around each range so both sides are hit on most runs. D5's hook bounds
+///      (baseFee immutable, gas caps and integrator margin, `maxOracleAge` ≤ 900 s, pool/oracle deviation) are
+///      fuzzed one at a time below, the others held at valid values (F2b).
 contract BoundsFuzzTest is GovernanceFixtures {
     uint256 internal constant WAD = 1e18;
 
@@ -312,10 +312,8 @@ contract BoundsFuzzTest is GovernanceFixtures {
     }
 
     /// @notice Regression (lane D, 2026-12-03): after D5 a setConfig that changes baseFee reverts
-    ///         CuratedHook__ParameterOutOfBounds even when min ≤ base ≤ max holds. On main baseFee is still settable,
-    ///         so this is tagged post-D5 and SKIPPED until D5 merges (F2b removes the skip).
+    ///         CuratedHook__ParameterOutOfBounds even when min ≤ base ≤ max holds (un-skipped in F2b).
     function test_regression_setConfig_baseFeeImmutable_20261203() public {
-        vm.skip(true);
         HookConfig memory c = budgetHookConfig();
         HookConfig memory before = curatedHook.config();
         c.baseFee = before.baseFee + 1;
@@ -328,6 +326,47 @@ contract BoundsFuzzTest is GovernanceFixtures {
             abi.encodeWithSelector(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector)
         );
         assertEq(abi.encode(curatedHook.config()), abi.encode(before));
+    }
+
+    /// @notice D5 (F2b): maxOracleAge ≤ MAX_MAX_ORACLE_AGE (900 s), and oracleAlertAge < maxOracleAge.
+    function testFuzz_boundsEnforced_hook_setConfig_maxOracleAge(uint256 alertAge, uint256 maxAge) public {
+        HookConfig memory c = budgetHookConfig();
+        c.oracleAlertAge = bound(alertAge, 0, 1000);
+        c.maxOracleAge = bound(maxAge, 0, 1100);
+        bool ok = c.oracleAlertAge < c.maxOracleAge && c.maxOracleAge <= curatedHook.MAX_MAX_ORACLE_AGE();
+        _checkHookConfig(c, ok);
+    }
+
+    /// @notice D5 (F2b): maxPoolOracleDeviationBps ≤ MAX_DEVIATION_BPS (10,000).
+    function testFuzz_boundsEnforced_hook_setConfig_deviation(uint256 bps) public {
+        HookConfig memory c = budgetHookConfig();
+        c.maxPoolOracleDeviationBps = bound(bps, 0, 20_000);
+        _checkHookConfig(c, c.maxPoolOracleDeviationBps <= curatedHook.MAX_DEVIATION_BPS());
+    }
+
+    /// @notice D5 (F2b): each gas cap in [1, 2^24) and integratorMargin(caps) ≤ MAX_INTEGRATOR_MARGIN (120k), the
+    ///         binding bound. Caps are drawn up to 2^24 + a bit so the per-cap bound is hit too.
+    function testFuzz_boundsEnforced_hook_setConfig_gasCaps(uint256 o, uint256 t, uint256 k) public {
+        HookConfig memory c = budgetHookConfig();
+        c.oracleGas = bound(o, 0, 60_000);
+        c.triggerGas = bound(t, 0, 60_000);
+        c.riskGas = bound(k, 0, uint256(type(uint24).max) + 10);
+        if (k % 4 != 0) c.riskGas = bound(k, 0, 60_000); // mostly near the margin bound
+        bool capsOk = c.oracleGas != 0 && c.triggerGas != 0 && c.riskGas != 0 && c.riskGas <= type(uint24).max;
+        bool ok = capsOk
+            && curatedHook.integratorMargin(c.oracleGas, c.triggerGas, c.riskGas) <= curatedHook.MAX_INTEGRATOR_MARGIN();
+        _checkHookConfig(c, ok);
+    }
+
+    function _checkHookConfig(HookConfig memory c, bool ok) internal {
+        HookConfig memory before = curatedHook.config();
+        _check(
+            address(curatedHook),
+            abi.encodeCall(ICuratedHook.setConfig, (c)),
+            ok,
+            abi.encodeWithSelector(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector)
+        );
+        assertEq(abi.encode(curatedHook.config()), abi.encode(ok ? c : before));
     }
 
     // ================================================================== helper
