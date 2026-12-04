@@ -155,6 +155,43 @@ abstract contract CallOutGasBase is Test {
         assertLe(inCap, GasBudget.RECORD_SWAP_BUDGET, "recordSwap over its share of the margin budget");
     }
 
+    /// @notice Logs every available callee's caller-side and in-cap gas (the inputs to the default caps), and checks
+    ///         that each worst-case call succeeds within its final default cap (GasBudget.*_CAP).
+    function test_gas_callOuts_finalCaps() public {
+        (address o, address t, address k) = (_oracle(), _trigger(), _risk());
+        if (o == address(0) && t == address(0) && k == address(0)) vm.skip(true);
+        _prepareWorstCase();
+        bool ok;
+        if (o != address(0)) {
+            uint256 used = _measureOracle(o);
+            emit log_named_uint("oracle caller-side", used);
+            emit log_named_uint("oracle in-cap", _inCap(used, _measureOracle(address(trivial192))));
+            vm.cool(o);
+            (, ok) = meter.oracle(o, GasBudget.ORACLE_CAP);
+            assertTrue(ok, "oracle fails within ORACLE_CAP");
+        }
+        if (t != address(0)) {
+            uint256 used = _measureTrigger(t);
+            emit log_named_uint("trigger caller-side", used);
+            emit log_named_uint("trigger in-cap", _inCap(used, _measureTrigger(address(trivial32))));
+            (bool z, int256 a, uint160 sp, OracleState memory os) = _triggerArgs();
+            vm.cool(t);
+            (, ok) = meter.trigger(t, GasBudget.TRIGGER_CAP, z, a, sp, os);
+            assertTrue(ok, "trigger fails within TRIGGER_CAP");
+        }
+        if (k != address(0)) {
+            uint256 snap = vm.snapshotState();
+            uint256 used = _measureRisk(k);
+            emit log_named_uint("recordSwap caller-side", used);
+            emit log_named_uint("recordSwap in-cap", _inCap(used, _measureRisk(address(trivial192))));
+            vm.revertToState(snap);
+            SwapRecord memory r = _swapRecord();
+            vm.cool(k);
+            (, ok) = meter.risk(k, GasBudget.RISK_CAP, r);
+            assertTrue(ok, "recordSwap fails within RISK_CAP");
+        }
+    }
+
     /// @notice All three together: spend ≤ 60k and, with caps = 2× measured, integrator margin ≤ 120k.
     function test_gas_afterSwap_callOutsTotal() public {
         (address o, address t, address k) = (_oracle(), _trigger(), _risk());
@@ -206,6 +243,14 @@ contract GasBudgetTest is Test {
     /// @notice SafeCall + encoding + cold account access per call-out, with a callee that does nothing.
     function test_gas_safeCall_coldOverhead() public {
         assertLe(_coldOverhead(), 12_000, "3 call-outs: cold access 3 x 2,600 + encoding + SafeCall");
+    }
+
+    /// @notice The final default caps (D5: 2 × the max measured in-cap cost) meet the margin and sum targets.
+    function test_gas_budget_finalCapsMeetMarginTarget() public {
+        uint256 m = GasBudget.integratorMargin(GasBudget.ORACLE_CAP, GasBudget.TRIGGER_CAP, GasBudget.RISK_CAP);
+        emit log_named_uint("integrator margin at the final caps", m);
+        assertLe(m, GasBudget.MAX_INTEGRATOR_MARGIN);
+        assertLe(GasBudget.ORACLE_CAP + GasBudget.TRIGGER_CAP + GasBudget.RISK_CAP, 96_000, "sum of caps");
     }
 
     function test_gas_budget_marginFormula() public pure {
