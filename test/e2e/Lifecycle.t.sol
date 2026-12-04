@@ -12,6 +12,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {CuratedHook} from "../../src/CuratedHook.sol";
+import {CuratedVault} from "../../src/CuratedVault.sol";
 import {PriceOracle} from "../../src/PriceOracle.sol";
 import {RiskEngine} from "../../src/RiskEngine.sol";
 import {TimeWindowTrigger} from "../../src/TimeWindowTrigger.sol";
@@ -24,25 +25,30 @@ import {
     PriceUpdate,
     RECENTRE_METHOD_A,
     RangeConfig,
+    RecentreParams,
     RiskState
 } from "../../src/interfaces/CuratedTypes.sol";
 import {ICuratedEvents} from "../../src/interfaces/ICuratedEvents.sol";
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
+import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
+import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
+import {Roles} from "../../src/interfaces/Roles.sol";
 import {LPMath} from "../../src/libraries/LPMath.sol";
 
 import {MockHedgeReporter} from "../mocks/MockHedgeReporter.sol";
+import {MockSwapAdapter} from "../mocks/MockSwapAdapter.sol";
 import {Fixtures} from "../utils/Fixtures.sol";
 import {GasBudget} from "../utils/GasBudget.sol";
 import {StrategyManagerHarness} from "../utils/StrategyManagerHarness.sol";
 
 /// @title Lifecycle — DEMO end-to-end walk through one deposit-to-withdrawal cycle (demo/lifecycle branch only)
 /// @notice Real contracts: PriceOracle (2-of-3 signed updates), TimeWindowTrigger, CuratedHook (D5), RiskEngine,
-///         StrategyManager (E1), the v4 PoolManager. Simulated: the hedge venue and its reporter (MockHedgeReporter),
-///         and — until the lane demo commits land — the vault (this test stands in: 1 share = 1 USDC at deposit),
-///         the split / re-centre swap (a "swap desk" at the oracle price) and the re-centre decision (E2).
+///         StrategyManager (E1 + E2-lite deployIdle / shouldRecentre / recentre), CuratedVault (vault-lite, ERC-4626),
+///         the v4 PoolManager. Simulated: the hedge venue and its reporter (MockHedgeReporter), the external swap venue
+///         (MockSwapAdapter at the oracle price minus 5 bps) and, until A4 lands, PriceOracle.heldSince() (mocked: 0).
 ///         Run: `forge test --match-path test/e2e/Lifecycle.t.sol -vv`.
 contract LifecycleTest is Fixtures {
     using StateLibrary for IPoolManager;
@@ -54,8 +60,7 @@ contract LifecycleTest is Fixtures {
 
     uint256 internal constant DEPOSIT = 10_000e6;
     uint256 internal constant BUFFER_BPS = 1500;
-    int24 internal constant HALF_BELOW = 480; // ≈ −4.7 %
-    int24 internal constant HALF_ABOVE = 420; // ≈ +4.3 %
+    uint256 internal constant SWAP_COST_BPS = 5;
 
     PriceOracle internal realOracle;
     TimeWindowTrigger internal trigger;
@@ -63,11 +68,11 @@ contract LifecycleTest is Fixtures {
     CuratedHook internal curated;
     StrategyManagerHarness internal sm;
     MockHedgeReporter internal reporter;
+    CuratedVault internal vault;
+    MockSwapAdapter internal adapter;
 
     address internal depositor;
     address internal trader;
-    uint256 internal shares; // stand-in vault ledger
-    uint256 internal totalShares;
 
     // ================================================================== setup
 
@@ -119,7 +124,16 @@ contract LifecycleTest is Fixtures {
         engine.bind(address(curated), address(sm), address(reporter));
         curated.registerStrategyManager(address(sm));
         initEthUsdcPool(hook, TickMath.getSqrtPriceAtTick(START_TICK));
-        sm.bindVault(address(this)); // DEMO: this test is the vault until vault-lite lands
+        vault = new CuratedVault(IERC20(address(usdc)), IStrategyManager(address(sm)), address(this));
+        vm.label(address(vault), "CuratedVault");
+        sm.bindVault(address(vault));
+        adapter = new MockSwapAdapter();
+        vm.label(address(adapter), "SwapAdapter(mock venue)");
+        vm.deal(address(adapter), 100_000 ether);
+        usdc.mint(address(adapter), 1_000_000_000e6);
+        sm.setSwapAdapter(ISwapAdapter(address(adapter)));
+        keeper = makeAddr("rangeKeeper");
+        sm.grantRole(Roles.KEEPER_ROLE, keeper);
         // DEMO STAND-IN until A4 lands: the real PriceOracle has no heldSince() yet; nothing is held.
         vm.mockCall(address(realOracle), abi.encodeWithSignature("heldSince()"), abi.encode(uint256(0)));
 
@@ -128,6 +142,7 @@ contract LifecycleTest is Fixtures {
 
         // First signed price at the pool price, no move recorded.
         pushOracle(poolSqrtPrice(), LastMove(0, 0, 0));
+        setAdapterRates();
     }
 
     function demoHookConfig() internal pure returns (HookConfig memory) {
@@ -164,27 +179,30 @@ contract LifecycleTest is Fixtures {
         console2.log("");
 
         // ---------------------------------------------------------- 1. deposit
-        console2.log("STEP 1  Deposit 10,000 USDC -> shares   [vault: STAND-IN until vault-lite]");
-        vm.prank(depositor);
-        usdc.transfer(address(sm), DEPOSIT);
-        sm.onDeposit(DEPOSIT);
-        shares = DEPOSIT; // 1 share = 1 USDC at the first deposit
-        totalShares = shares;
-        logUsd("  depositor shares             ", shares);
+        console2.log("STEP 1  Deposit 10,000 USDC -> shares   [REAL CuratedVault, ERC-4626]");
+        vm.startPrank(depositor);
+        usdc.approve(address(vault), DEPOSIT);
+        uint256 shares = vault.deposit(DEPOSIT, depositor);
+        vm.stopPrank();
+        console2.log("  depositor shares (cvUSDC, 12 dec)", shares);
+        logUsd("  vault NAV (totalAssets)      ", vault.totalAssets());
         logUsd("  strategy idle USDC           ", sm.idleUsdc());
         assertEq(sm.idleUsdc(), DEPOSIT);
         console2.log("");
 
         // ---------------------------------------------------------- 2. add liquidity, keep 15% buffer
-        console2.log("STEP 2  Strategy adds liquidity in range, keeps a 15% buffer   [split swap: SIMULATED desk]");
-        uint256 buffer = DEPOSIT * BUFFER_BPS / 10_000;
-        (int24 lo, int24 hi) = centredRange(currentTick());
-        uint128 liq = deployCapital(lo, hi, DEPOSIT - buffer);
+        console2.log("STEP 2  Keeper deploys idle USDC in range, keeps a 15% buffer   [REAL deployIdle; venue MOCK]");
+        vm.prank(keeper);
+        sm.deployIdle(params());
+        (int24 lo, int24 hi) = (sm.activePosition().tickLower, sm.activePosition().tickUpper);
         console2.log("  range ticks                  ", vm.toString(lo), "..", vm.toString(hi));
-        console2.log("  liquidity                    ", uint256(liq));
+        console2.log("  pool tick                    ", vm.toString(currentTick()));
+        console2.log("  liquidity                    ", uint256(sm.activePosition().liquidity));
         logUsd("  buffer kept idle (USDC)      ", sm.idleUsdc());
-        assertEq(sm.activePosition().liquidity, liq);
-        assertApproxEqAbs(sm.idleUsdc(), buffer, 10e6); // 0.1% sizing margin
+        logUsd("  NAV after deploy             ", sm.totalNav());
+        assertGt(sm.activePosition().liquidity, 0);
+        assertTrue(currentTick() > lo && currentTick() < hi);
+        assertApproxEqRel(sm.idleUsdc(), sm.totalNav() * BUFFER_BPS / 10_000, 0.02e18);
         assertGt(engine.deltaBookAt(poolSqrtPrice()), 0, "RiskEngine saw the position");
         console2.log("  RiskEngine book delta (mETH)  ", uint256(engine.deltaBookAt(poolSqrtPrice())) / 1e15);
         console2.log("");
@@ -261,85 +279,67 @@ contract LifecycleTest is Fixtures {
         console2.log("");
 
         // ---------------------------------------------------------- 7. price leaves the range -> re-centre
-        console2.log("STEP 7  Price leaves the range -> re-centre   [decision + swap: STAND-IN until E2-lite]");
-        nextBlock(80); // the oracle's change bound recovers 5 bps/s: 150 + 400 bps allowed
+        console2.log(
+            "STEP 7  Price leaves the range -> keeper re-centres   [REAL shouldRecentre + recentre; venue MOCK]"
+        );
+        nextBlock(100); // the oracle's change bound recovers 5 bps/s: 150 + 500 bps allowed
         vm.recordLogs();
-        swap(trader, false, -int256(1_000_000e6), TickMath.getSqrtPriceAtTick(hi + 120), "");
+        swap(trader, false, -int256(1_000_000e6), TickMath.getSqrtPriceAtTick(hi + 60), "");
         bool left = sawOutOfRange();
         console2.log("  pool tick now                ", vm.toString(currentTick()));
         console2.log("  hook emitted OutOfRange      ", left ? "yes" : "no");
         assertTrue(left);
         pushOracle(poolSqrtPrice(), LastMove(block.timestamp, 1, 500));
+        setAdapterRates();
         console2.log("  oracle follows (USDC/ETH)    ", realOracle.read().price / 1e18);
-
-        uint256 navBefore = navNow().total;
-        sm.exposed_removeLiquidity(sm.activePosition().liquidity);
-        uint256 capital = navNow().total - DEPOSIT * BUFFER_BPS / 10_000;
-        (lo, hi) = centredRange(currentTick());
-        liq = deployCapital(lo, hi, capital > sm.idleUsdc() ? sm.idleUsdc() : capital);
+        (bool needed, uint8 reason) = sm.shouldRecentre();
+        console2.log("  shouldRecentre               ", needed ? "yes" : "no", reason);
+        assertTrue(needed);
+        uint256 navBefore = sm.totalNav();
+        vm.prank(keeper);
+        sm.recentre(params());
+        (lo, hi) = (sm.activePosition().tickLower, sm.activePosition().tickUpper);
         console2.log("  new range ticks              ", vm.toString(lo), "..", vm.toString(hi));
-        logUsd("  NAV before / after re-centre ", navBefore);
-        logUsd("                               ", navNow().total);
+        logUsd("  NAV before re-centre         ", navBefore);
+        logUsd("  NAV after re-centre          ", sm.totalNav());
         assertTrue(currentTick() > lo && currentTick() < hi);
+        (needed,) = sm.shouldRecentre();
+        assertFalse(needed);
         console2.log("");
 
         // ---------------------------------------------------------- 8. withdraw
         console2.log("STEP 8  Withdraw from the buffer; NAV includes fees + surcharges; hedge shown alongside");
-        NavBreakdown memory n = navNow();
+        NavBreakdown memory n = sm.nav();
         logUsd("  NAV: position                ", n.positionValue);
         logUsd("  NAV: idle USDC (buffer)      ", n.idleUsdc);
         logUsd("  NAV: idle ETH                ", n.idleEthValue);
         logUsd("  NAV total                    ", n.total);
         rs = engine.riskState();
-        logUsd("  of which fees earned (all)   ", rs.flaggedFeesUsdc + rs.unflaggedFeesUsdc);
+        logUsd("  LP fees earned (base + surcharge)", rs.flaggedFeesUsdc + rs.unflaggedFeesUsdc);
         console2.log("  hedge equity (NOT in NAV)    ", uint256(reporter.latest().equityUsdc) / 1e6, "USDC");
-        uint256 redeem = 1_000e6;
-        uint256 assets = Math.mulDiv(redeem, n.total, totalShares);
+        uint256 redeem = vault.balanceOf(depositor) / 10;
         uint256 before = usdc.balanceOf(depositor);
-        sm.payWithdrawal(depositor, assets);
-        shares -= redeem;
-        totalShares -= redeem;
-        logUsd("  redeemed 1,000 shares for    ", usdc.balanceOf(depositor) - before);
-        logUsd("  depositor shares left        ", shares);
+        vm.prank(depositor);
+        uint256 assets = vault.redeem(redeem, depositor, depositor);
+        logUsd("  redeemed 10% of shares for   ", usdc.balanceOf(depositor) - before);
+        logUsd("  depositor position left      ", vault.convertToAssets(vault.balanceOf(depositor)));
         assertEq(usdc.balanceOf(depositor) - before, assets);
+        assertGt(assets, 0);
         console2.log("");
         console2.log("=== cycle complete ===");
     }
 
     // ================================================================== helpers
 
-    /// @notice A range of HALF_BELOW / HALF_ABOVE ticks around `tick`, on the tick spacing.
-    function centredRange(int24 tick) internal pure returns (int24 lo, int24 hi) {
-        int24 t = tick / TICK_SPACING * TICK_SPACING;
-        if (tick < 0 && tick % TICK_SPACING != 0) t -= TICK_SPACING;
-        lo = t - HALF_BELOW;
-        hi = t + HALF_ABOVE;
+    function params() internal view returns (RecentreParams memory) {
+        return RecentreParams({minAmountOut: 0, swapData: "", deadline: block.timestamp + 60});
     }
 
-    /// @notice DEMO stand-in for E2 `deployIdle`: swap the ETH share at the oracle price with a desk, then add.
-    function deployCapital(int24 lo, int24 hi, uint256 capitalUsdc) internal returns (uint128 liq) {
-        uint160 sp = poolSqrtPrice();
-        uint256 price = realOracle.read().price;
-        (uint256 a0, uint256 a1) = LPMath.amountsRaw(sp, lo, hi, 1e15);
-        uint256 unitValue = Math.mulDiv(a0, price, 1e30) + a1;
-        uint256 l = Math.mulDiv(capitalUsdc, 1e15, unitValue) * 999 / 1000;
-        uint256 ethNeeded = Math.mulDiv(a0, l, 1e15, Math.Rounding.Ceil) + 1e9; // + dust for v4 rounding
-        uint256 ethHave = sm.idleEth();
-        if (ethNeeded > ethHave) {
-            uint256 eth = ethNeeded - ethHave;
-            uint256 usdcOut = Math.mulDiv(eth, price, 1e30, Math.Rounding.Ceil);
-            address desk = makeAddr("swapDesk");
-            sm.payWithdrawal(desk, usdcOut); // USDC leaves the strategy...
-            vm.deal(address(this), address(this).balance + eth);
-            sm.exposed_fundEth{value: eth}(); // ...ETH comes back at the oracle price
-        }
-        liq = uint128(l);
-        sm.exposed_addLiquidity(lo, hi, liq);
-    }
-
-    function navNow() internal view returns (NavBreakdown memory) {
-        // DEMO: E1's valuation at the oracle price; the stale/held guard needs A4's heldSince on PriceOracle.
-        return sm.exposed_navAt(realOracle.read().price, uint160(realOracle.read().sqrtPriceX96));
+    /// @notice The mock venue quotes the oracle price minus SWAP_COST_BPS both ways.
+    function setAdapterRates() internal {
+        uint256 priceWad = realOracle.read().price;
+        adapter.setRate(address(0), address(usdc), priceWad * (10_000 - SWAP_COST_BPS) / 10_000 / 1e12);
+        adapter.setRate(address(usdc), address(0), Math.mulDiv(1e48, 10_000 - SWAP_COST_BPS, priceWad * 10_000));
     }
 
     function pushOracle(uint160 sqrtPriceX96, LastMove memory m) internal {
