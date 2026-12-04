@@ -1,25 +1,51 @@
 @import "tailwindcss";
 
-@theme inline {
-  --color-ink: #0a0d14;
-  --color-panel: #111620;
-  --color-raised: #171d2a;
-  --color-line: #1f2633;
-  --color-line-strong: #2c3547;
-  --color-text: #e7eaf2;
-  --color-muted: #8892a6;
-  --color-faint: #5b6478;
-  --color-accent: #9db4ff;
-  --color-accent-strong: #c3d1ff;
+/*
+ * Curythm palette
+ * ink       #0A0A0B  neutral black page (no tint, so the violets carry the colour)
+ * graphite  #222528  text on light surfaces
+ * violet    #8840FC  primary actions and coverage
+ * lavender  #DCD5FF  feature cards and the live price
+ * white     #FFFFFF  text on violet
+ *
+ * Colours are plain variables so a `.on-light` block can re-map them for
+ * content that sits on a lavender card.
+ */
+@theme {
+  --color-ink: #0a0a0b;
+  --color-panel: #131315;
+  --color-raised: #1b1c1f;
+  --color-line: #252629;
+  --color-line-strong: #34353a;
+  --color-text: #f6f5fa;
+  --color-muted: #a2a1ac;
+  --color-faint: #6c6b76;
 
-  --color-active: #5ee0a0;
+  --color-accent: #8840fc;
+  --color-accent-strong: #9b5dff;
+  /** Violet for text and small marks; lighter on dark, deeper on light. */
+  --color-accent-ink: #b08bff;
+  --color-on-accent: #ffffff;
+
+  --color-lavender: #dcd5ff;
+  --color-lavender-soft: #e8e3ff;
+  --color-violet-deep: #4c1cbc;
+  --color-graphite: #222528;
+
+  /** The live price marker and other "now" signals. */
+  --color-pulse: #dcd5ff;
+
+  --color-active: #5fd4a0;
   --color-partial: #f2c14e;
-  --color-lapsed: #ff7a6b;
-  --color-suspended: #8892a6;
+  --color-lapsed: #ff7366;
+  --color-suspended: #a2a1ac;
+}
 
-  --font-display: var(--font-bricolage);
-  --font-sans: var(--font-plex);
-  --font-mono: var(--font-jetbrains);
+@theme inline {
+  --font-display: var(--font-instrument);
+  --font-sans: var(--font-instrument);
+  /* Only for code-like strings (addresses, hashes); system mono, no web font. */
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 :root {
@@ -31,28 +57,91 @@ html {
 }
 
 body {
-  background:
-    radial-gradient(80rem 40rem at 85% -10%, rgb(157 180 255 / 0.07), transparent 60%),
-    var(--color-ink);
+  background: var(--color-ink);
   color: var(--color-text);
   font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 0.875rem;
+  line-height: 1.5;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: rgb(157 180 255 / 0.3);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-accent-ink);
   outline-offset: 2px;
   border-radius: 6px;
 }
 
-/* Numbers line up in tables and metrics */
+/* Numbers in the figures face, keeping their width as they update. */
 .tnum {
+  font-family: var(--font-figures), system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
+}
+
+/* Large readout: figures face, medium weight, tight tracking. */
+.readout {
+  font-family: var(--font-figures), system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* In the components layer so utilities on the same element (borders, colours) still win. */
+@layer components {
+/* Small uppercase label used above values and sections */
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--color-muted);
+}
+
+/* Default card: flat graphite on black, hairline border. */
+.surface {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+}
+
+/*
+ * Feature card: frosted lavender glass with graphite text. Re-maps the colour
+ * variables so every utility inside reads correctly on the light surface.
+ */
+.on-light {
+  --color-text: #16171a;
+  --color-muted: #4b4763;
+  --color-faint: #6b6491;
+  --color-line: rgb(34 37 40 / 0.12);
+  --color-line-strong: rgb(34 37 40 / 0.22);
+  --color-panel: #ffffff;
+  --color-raised: #efebff;
+  --color-accent-ink: #4c1cbc;
+  --color-pulse: #16171a;
+  --color-active: #0b7a4f;
+  --color-partial: #8f5b00;
+  --color-lapsed: #c23a2e;
+  --color-suspended: #4b4763;
+  color: var(--color-text);
+  color-scheme: light;
+
+  /* Frosted lavender glass: a light sheen from the top-left over a slightly
+     translucent tint, a bright rim on the top edge and a soft violet glow. */
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgb(255 255 255 / 0.55), transparent 55%),
+    linear-gradient(160deg, rgb(232 227 255 / 0.92), rgb(204 194 255 / 0.86));
+  border: 1px solid rgb(255 255 255 / 0.55);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.8),
+    inset 0 -1px 0 rgb(76 28 188 / 0.08),
+    0 12px 40px -12px rgb(136 64 252 / 0.45);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
 }
 
 input[type="number"]::-webkit-inner-spin-button,
@@ -69,9 +158,37 @@ input[type="number"]::-webkit-outer-spin-button {
   animation: pulse-dot 2.4s ease-in-out infinite;
 }
 
+/* The beat: a ring that expands from the live price each time the pool is read */
+@keyframes beat {
+  from { transform: scale(0.6); opacity: 0.7; }
+  to { transform: scale(3.2); opacity: 0; }
+}
+.beat-ring {
+  animation: beat 1.6s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+/* The brand waveform draws itself once */
+@keyframes draw {
+  from { stroke-dashoffset: var(--len, 200); }
+  to { stroke-dashoffset: 0; }
+}
+.draw-once {
+  stroke-dasharray: var(--len, 200);
+  animation: draw 1.4s cubic-bezier(0.6, 0, 0.2, 1) both;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.rise {
+  animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation: none !important;
     transition: none !important;
   }
+  .beat-ring { opacity: 0; }
 }
