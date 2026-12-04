@@ -22,6 +22,13 @@ library GasBudget {
     uint256 internal constant TRIGGER_BUDGET = 5_500;
     uint256 internal constant RECORD_SWAP_BUDGET = 36_500;
 
+    /// @notice Final default caps (D5, owner rule: 2 × the max in-cap cost measured across all CallOutGasBase
+    ///         instances): oracle 2 × 5,386 (A3), trigger 2 × 5,083 (B3 Composite, all rules on), RiskEngine
+    ///         2 × max(C2, D3 instances). Mirrored by CuratedHook's defaults; the margin test is in CallOutGas.t.sol.
+    uint256 internal constant ORACLE_CAP = 10_800;
+    uint256 internal constant TRIGGER_CAP = 10_200;
+    uint256 internal constant RISK_CAP = 56_100;
+
     uint256 internal constant CAP_FACTOR = 2;
     /// @notice Call frames from the router down to the hook in the v4 unlock pattern:
     ///         router → PoolManager.unlock → router.unlockCallback → PoolManager.swap → hook.

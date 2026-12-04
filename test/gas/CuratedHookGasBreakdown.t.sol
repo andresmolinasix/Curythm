@@ -17,13 +17,17 @@ import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
 import {
     ALERT_RISK_FAILED,
+    FEE_REASON_SURCHARGED,
     HedgeIntent,
     HookConfig,
+    ORACLE_READ_RETURN_LENGTH,
+    OracleState,
     RISK_FLAG_HEDGE_NEEDED,
     RISK_FLAG_LEFT_RANGE,
     RISK_RECORD_RETURN_LENGTH,
     RiskUpdate,
     SwapRecord,
+    TRIGGER_RETURN_LENGTH,
     WAD
 } from "../../src/interfaces/CuratedTypes.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
@@ -88,7 +92,7 @@ contract CuratedHookGasProbe is CuratedHookHarness {
         g[0] = gasleft();
         Pricing memory p = _swapPricing();
         g[1] = gasleft();
-        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(_poolId);
+        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(_id);
         g[2] = gasleft();
         SwapRecord memory r = SwapRecord({
             zeroForOne: params.zeroForOne,
@@ -107,8 +111,9 @@ contract CuratedHookGasProbe is CuratedHookHarness {
         // ---- mirror of _recordRisk
         bytes memory data = abi.encodeCall(IRiskEngine.recordSwap, (r));
         g[4] = gasleft();
+        SlotC memory c = _c;
         (bool ok, bytes memory ret) =
-            SafeCall.callExact(address(_riskEngine), _config.riskGas, data, RISK_RECORD_RETURN_LENGTH);
+            SafeCall.callExact(address(c.riskEngine), c.riskGas, data, RISK_RECORD_RETURN_LENGTH);
         g[5] = gasleft();
         RiskUpdate memory u;
         if (ok) {
@@ -117,7 +122,7 @@ contract CuratedHookGasProbe is CuratedHookHarness {
         }
         g[6] = gasleft();
         if (!ok) {
-            emit Alert(_poolId, ALERT_RISK_FAILED, 0);
+            emit Alert(_id, ALERT_RISK_FAILED, 0);
         } else if (u.flags & RISK_FLAG_HEDGE_NEEDED != 0) {
             (, HedgeIntent memory intent) = HedgeBand.fromUpdate(u);
             emit HedgeIntentRaised(intent);
@@ -125,12 +130,12 @@ contract CuratedHookGasProbe is CuratedHookHarness {
         g[7] = gasleft();
         if (ok && u.flags & RISK_FLAG_LEFT_RANGE != 0) {
             // forge-lint: disable-next-line(unsafe-typecast) — bounded by _validRiskUpdate.
-            emit OutOfRange(_poolId, r.tickAfter, int24(u.tickLower), int24(u.tickUpper));
+            emit OutOfRange(_id, r.tickAfter, int24(u.tickLower), int24(u.tickUpper));
         }
         g[8] = gasleft();
         // ---- end of mirror
         emit SwapClassified(
-            _poolId, r.zeroForOne, r.amount0, r.amount1, r.feePips, r.multiplierWad, r.flagged, r.oracleAge, r.feeReason
+            _id, r.zeroForOne, r.amount0, r.amount1, r.feePips, r.multiplierWad, r.flagged, r.oracleAge, r.feeReason
         );
         g[9] = gasleft();
         _alerts(p, sqrtPriceAfter);
@@ -152,7 +157,7 @@ contract CuratedHookGasProbe is CuratedHookHarness {
         address t = trivialRisk;
         if (t != address(0)) {
             g[11] = gasleft();
-            SafeCall.callExact(t, _config.riskGas, data, RISK_RECORD_RETURN_LENGTH);
+            SafeCall.callExact(t, c.riskGas, data, RISK_RECORD_RETURN_LENGTH);
             emit ProbeGas("trivial call (caller-side)", g[11] - gasleft());
         }
         return (this.afterSwap.selector, 0);
@@ -164,7 +169,7 @@ contract CuratedHookGasProbe is CuratedHookHarness {
 /// @dev Same setup as the `test_gas_swap_*` / `test_gas_afterSwap_*` snapshots: mock oracle and trigger, the real C2
 ///      RiskEngine at the 73k cap, one earlier swap (steady state), hedged inside the band. Whole-swap numbers are
 ///      caller-side `gasleft()` deltas around the router call (isolate = true: each swap is its own transaction).
-contract CuratedHookGasBreakdownTest is RealA1Base {
+abstract contract GasBreakdownBase is RealA1Base {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
 
@@ -173,11 +178,6 @@ contract CuratedHookGasBreakdownTest is RealA1Base {
     PoolKey internal noopKey;
     PoolKey internal plainKey;
     Trivial192 internal trivial;
-
-    function setUp() public virtual {
-        probe = true;
-        _setUpPools(false);
-    }
 
     /// @dev Hook pool (probe or plain hook; mock or all-real call-outs) plus the two baseline pools, all warmed.
     function _setUpPools(bool allReal) internal {
@@ -271,6 +271,17 @@ contract CuratedHookGasBreakdownTest is RealA1Base {
                 emit log_named_uint(string(abi.encodePacked(logs[i].topics[1])), abi.decode(logs[i].data, (uint256)));
             }
         }
+    }
+}
+
+/// @title D4 gas breakdown (see GasBreakdownBase): mock oracle and trigger, real C2; probe hook.
+contract CuratedHookGasBreakdownTest is GasBreakdownBase {
+    using StateLibrary for IPoolManager;
+    using PoolIdLibrary for PoolKey;
+
+    function setUp() public virtual {
+        probe = true;
+        _setUpPools(false);
     }
 
     /// @dev Probe breakdown of one ETH sell on the hook pool.
@@ -381,5 +392,100 @@ contract CuratedHookAllRealMarginalGasTest is CuratedHookGasBreakdownTest {
         emit log_named_uint("hook pool, whole swap", hookUsed);
         emit log_named_uint("no-op hook pool, whole swap", base);
         emit log_named_uint("marginal over no-op hook", hookUsed - base);
+    }
+}
+
+/// @title The hook's own gas per swap (owner, D5): asserted budget
+/// @notice hookOwn = (whole swap on the hook pool − the same swap on the no-op V1 hook pool) − call-out spend, on the
+///         all-real surcharged ETH buy (A1 2-of-3 after a signed update with a fresh up-move, B1, C2 bound to the hook)
+///         at the default caps. The spend is the three call-outs made exactly as the hook makes them (encode +
+///         SafeCall, cold, caller-side) against the same instances in the same state: oracle.read, trigger.multiplier
+///         with the pre-swap pool price and the oracle's state, and recordSwap (as the hook) with the record the hook
+///         builds for this swap. recordSwap's state change is rolled back before the swaps are measured.
+contract CuratedHookOwnGasTest is GasBreakdownBase {
+    using StateLibrary for IPoolManager;
+
+    /// @notice Owner budget for the hook's own work per swap (D5): ≤ 35,000, or ≈ 1.1× the measured value when well
+    ///         under. Measured 2026-12-03, all real, surcharged ETH sell: 43,636 before the D5 storage packing,
+    ///         23,877 after, so the budget is 1.1 × 23,877 ≈ 26,300.
+    uint256 internal constant HOOK_OWN_BUDGET = 26_300;
+
+    function setUp() public {
+        probe = false;
+        _setUpPools(true);
+    }
+
+    function test_gas_hookOwn_allReal() public {
+        (uint256 hookOwn, uint256 marginal, uint256 so, uint256 st, uint256 sk) = _hookOwn();
+        emit log_named_uint("marginal over the no-op hook", marginal);
+        emit log_named_uint("oracle call-out (caller-side)", so);
+        emit log_named_uint("trigger call-out (caller-side)", st);
+        emit log_named_uint("recordSwap call-out (caller-side)", sk);
+        emit log_named_uint("call-out spend", so + st + sk);
+        emit log_named_uint("hook own work", hookOwn);
+        assertLe(hookOwn, HOOK_OWN_BUDGET, "hook own work over budget");
+    }
+
+    function _hookOwn() internal returns (uint256 hookOwn, uint256 marginal, uint256 so, uint256 st, uint256 sk) {
+        HookConfig memory c = curatedHook.config();
+        (uint160 sqrtBefore,,,) = manager.getSlot0(poolId);
+        OracleState memory o = a1.read();
+
+        // The record the hook builds for this swap (peeked, then rolled back).
+        uint256 snap = vm.snapshotState();
+        BalanceDelta d = swap(bob, false, -int256(USDC_IN));
+        (uint160 sqrtAfter, int24 tickAfter,,) = manager.getSlot0(poolId);
+        vm.revertToState(snap);
+        SwapRecord memory r = SwapRecord({
+            zeroForOne: false,
+            amount0: d.amount0(),
+            amount1: d.amount1(),
+            feePips: 6000,
+            multiplierWad: 2e18,
+            flagged: true,
+            oraclePrice: o.price,
+            oracleAge: 0,
+            sqrtPriceX96After: sqrtAfter,
+            tickAfter: tickAfter,
+            feeReason: FEE_REASON_SURCHARGED
+        });
+
+        snap = vm.snapshotState();
+        so = _spendStatic(address(a1), c.oracleGas, abi.encodeCall(IPriceOracle.read, ()), ORACLE_READ_RETURN_LENGTH);
+        st = _spendStatic(
+            address(b1),
+            c.triggerGas,
+            abi.encodeCall(IToxicityTrigger.multiplier, (false, -int256(USDC_IN), sqrtBefore, o)),
+            TRIGGER_RETURN_LENGTH
+        );
+        vm.cool(address(engine));
+        sk = this.spendRisk(c.riskGas, r);
+        vm.revertToState(snap);
+
+        coolCallOuts(address(a1), address(b1), address(engine));
+        uint256 hookUsed = _measure(hookKey, false, -int256(USDC_IN));
+        uint256 base = _measure(noopKey, false, -int256(USDC_IN));
+        marginal = hookUsed - base;
+        hookOwn = marginal - (so + st + sk);
+    }
+
+    function _spendStatic(address target, uint256 cap, bytes memory data, uint256 len) internal returns (uint256 used) {
+        vm.cool(target);
+        uint256 g = gasleft();
+        (bool ok,) = SafeCall.staticcallExact(target, cap, data, len);
+        used = g - gasleft();
+        assertTrue(ok, "call-out failed within its cap");
+    }
+
+    /// @dev External on purpose: forge runs each top-level call as its own transaction (isolate = true), so the
+    ///      engine's SSTOREs are priced as in a real swap (original value = the value at this transaction's start).
+    ///      From the test's own frame they would be priced against the test's start and read ≈ 20k too high.
+    function spendRisk(uint256 cap, SwapRecord memory r) external returns (uint256 used) {
+        address e = address(engine);
+        vm.prank(address(curatedHook));
+        uint256 g = gasleft();
+        (bool ok,) = SafeCall.callExact(e, cap, abi.encodeCall(IRiskEngine.recordSwap, (r)), RISK_RECORD_RETURN_LENGTH);
+        used = g - gasleft();
+        require(ok, "recordSwap failed within its cap");
     }
 }
