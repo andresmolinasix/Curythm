@@ -1,10 +1,8 @@
 import Link from "next/link";
-import { Check } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import { HeroVisual } from "@/components/landing/hero-visual";
 
 /** What the product does without: the four promises under the buttons. */
-const PROMISES = ["No external perps", "No manual hedging", "No separate risk position", "Reserve-backed payouts"];
 
 /**
  * First screen of the landing page. Draft copy: the final wording is the
@@ -28,7 +26,7 @@ export function Hero() {
           <h1 className="rise mt-7 text-[clamp(2.75rem,5.6vw,5rem)] font-semibold leading-[1.02] tracking-[-0.032em] [animation-delay:60ms]">
             Keep the fees.
             <br />
-            <span className="bg-gradient-to-r from-lavender via-lavender to-accent-ink bg-clip-text text-transparent">Cover the loss.</span>
+            <span className="bg-gradient-to-r from-lavender via-lavender to-accent-ink bg-clip-text text-transparent">Price the stale quote.</span>
           </h1>
 
           <p className="rise mt-7 max-w-xl text-[1.0625rem] leading-relaxed text-muted [animation-delay:120ms]">
@@ -51,14 +49,6 @@ export function Hero() {
             </a>
           </div>
 
-          <ul className="rise mt-10 flex flex-wrap gap-x-6 gap-y-2 [animation-delay:240ms]">
-            {PROMISES.map((p) => (
-              <li key={p} className="inline-flex items-center gap-1.5 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-faint">
-                <Check className="size-3.5 text-accent-ink" strokeWidth={2.5} />
-                {p}
-              </li>
-            ))}
-          </ul>
         </div>
       </div>
     </section>
