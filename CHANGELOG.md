@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### F3 — Guardian contract
+- F3: `src/Guardian.sol` (IGuardian): four independent flags with per-step provenance (`setBy`), tighten by the
+  multisig or the monitor (`enterExit` and `revokeKeeper` multisig only), relax by provenance (multisig clears
+  monitor-set steps, timelock everything, monitor never), re-assertion reverts for everyone, all-or-nothing target
+  calls (T21), saved hook cap restored on relax only if unchanged since the Guardian applied it
+  (`MaxMultiplierRestored` / `MaxMultiplierRestoreSkipped`), `Guardian__ExitModeActive` for unpausing deposits during
+  exit, `revokeKeeper` fan-out to strategy and vault (revoke only). design/roles.md: Guardian rows built,
+  `StrategyManager.bindVault` (E1) added to the matrix, wiring table and S1 order.
+
 ### H2 — Forge replay harness
 - H2: Forge replay harness in `replay/forge/` (replay profile only). It replays H1 events against the real hooked pool: PriceOracle with 2-of-3 signed pushes, TimeWindowTrigger by default (CompositeTrigger with Gap off as an option, an opted-in δ labelled exploratory), RiskEngine and CuratedHook. The pool runs anchored (default) or free-running. It writes per-swap results and a run summary to `replay/out/results/<run>/`. Also: the exporter's `chunk` command, `replay/ci_replay.sh [latency]`, and the 2026-09-22 day fixture.
 
