@@ -3,6 +3,7 @@
 import { DemoControls } from "@/components/curated/demo-controls";
 import { ActivityList, GuardNotice, SourceNote } from "@/components/curated/parts";
 import { PriceScale } from "@/components/curated/price-scale";
+import { ScenarioPanel } from "@/components/curated/scenario-panel";
 import { PageHeader, Panel, Row, Stat } from "@/components/ui";
 import { IS_FIXTURE } from "@/lib/curated/addresses";
 import { BPS, deviationBps, formatBpsPct, formatInt, formatSignedUsdc } from "@/lib/curated/math";
@@ -96,6 +97,8 @@ export function StrategyScreen() {
         description="Where the vault's money is: one concentrated ETH / USDC range around the oracle price, a USDC buffer for redemptions, and a hedge kept outside NAV."
         actions={<SourceNote />}
       />
+
+      <ScenarioPanel />
 
       {guard ? <GuardNotice what="NAV and the re-centre check aren't shown." /> : null}
 
