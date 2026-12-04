@@ -6,3 +6,9 @@
 - Still stubbed: `pokeEdge` / edge dwell, the minimum interval between re-centres, and the E4–E6 functions.
 - Tests: test/integration/StrategyManagerRecentre.t.sol (9 tests): deployIdle keeps 15 % idle, NAV conserved; recentre from a 3,500–4,000 band at 1,670 ends centred, pool repriced, NAV within the swap cost, buffer untouched; slippage (oracle floor and params floor, with an adapter that doesn't check min out); deadline; keeper-only; not needed.
 - Open for the full E2 (the plan's questions 1–6): owner confirmation of option (a) and its T25 implications, backtest-based bounds, min interval, edge dwell.
+
+## Size fix (DEMO, branch demo/E2-lite-size from 24b3b74)
+
+StrategyManager was 28,600 bytes of runtime code, over EIP-170 (24,576), so Unichain Sepolia rejected the deploy. The pure math moved, unchanged, into the external library `src/libraries/StrategyMath.sol` (public functions; forge links and deploys it): `rebalanceSwap` (swap direction, amount and oracle-bounded min out), `liquidityFor`, `targetRangeAt`, `outOfBand`, `positionValue` (NAV of the position from `LPMath.amountsRaw` plus fees), `deviationBps` and `priceWad`. The library takes every input as an argument and touches no storage. StrategyManager keeps all state, checks, swaps and PoolManager calls. No behaviour change: the same 765 tests pass unchanged.
+
+`forge build --sizes`: StrategyManager 23,355 B runtime (margin 1,221 to EIP-170), StrategyMath 7,659 B.
