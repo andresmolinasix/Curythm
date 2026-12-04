@@ -3,7 +3,8 @@
 # first signed price, deposit 1,000 USDC, deployIdle, NAV, redeem 10%. Writes script/demo/.out/env.sh (for
 # scenario.py) and, if given, the frontend's .env.local.
 # Usage (repo root, Git Bash):
-#   anvil --fork-url https://sepolia.unichain.org --chain-id 1301        # terminal 1
+#   anvil --fork-url https://sepolia.unichain.org --chain-id 31337       # terminal 1 (own id: MetaMask keeps it
+#                                                                          apart from the real Unichain Sepolia)
 #   bash script/demo/anvil_lifecycle.sh [path/to/frontend] [rpc]          # terminal 2
 set -uo pipefail
 FE="${1:-}"; R="${2:-http://127.0.0.1:8545}"
@@ -57,6 +58,7 @@ if [ -n "$FE" ]; then
     cat "$OUT/frontend.env"
     echo "NEXT_PUBLIC_CURATED_STATE_VIEW=0xc199F1072a74D4e905ABa1A84d9a45E2546B6222"
     echo "NEXT_PUBLIC_UNICHAIN_SEPOLIA_RPC_URL=$R"
+    echo "NEXT_PUBLIC_CHAIN_ID=$(cast chain-id --rpc-url $R)"
     echo "OPERATOR_ENABLED=1"
     echo "OPERATOR_RPC_URL=$R"
     echo "OPERATOR_KEEPER_KEY=$KK"
