@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
@@ -56,7 +57,8 @@ import {SafeCall} from "./libraries/SafeCall.sol";
 /// @notice One pool per hook. v1 permissions exactly: beforeInitialize, afterInitialize, beforeAddLiquidity,
 ///         beforeRemoveLiquidity, beforeSwap, afterSwap (ARCHITECTURE §4). The hook never moves swappers' tokens.
 ///         Roles: DEFAULT_ADMIN_ROLE = the deployer during setup (S1), then the TimelockController; GUARDIAN_ROLE =
-///         risk-reducing levers only (lower k, pause the surcharge; ARCHITECTURE §11).
+///         the Guardian contract (F1), on the two surcharge levers only (k and the pause). Guardian may tighten; the
+///         timelock, or the Guardian contract when its provenance rules allow (design/changes/F1.md), may relax.
 /// @dev Build-up by task (lane D):
 ///      - D1 (this file's skeleton): permissions, constructor, views, `registerStrategyManager`, pool checks in
 ///        `beforeInitialize` (admin-only init, full PoolKey match, registered strategy, one pool) and binding in
@@ -66,9 +68,19 @@ import {SafeCall} from "./libraries/SafeCall.sol";
 ///        the pricing of each swap goes to transient storage for afterSwap.
 ///      - D4: `_afterSwap` — `SafeCall.callExact` to `IRiskEngine.recordSwap`, SwapClassified, hedge/range events,
 ///        alerts.
-///      - D5: parameter bounds (gas caps, integrator margin) in the setters.
-///      Every external call the hook makes goes through `src/libraries/SafeCall.sol` (from D3). Call-out targets are
-///      held in storage (timelock-settable) and their gas caps in `HookConfig`, so D3/D4 need no layout change.
+///      - D5: parameter bounds (gas caps, integrator margin ≤ 120k, maxOracleAge ≤ 900 s, code at every call-out
+///        target), the Guardian relax rule (F1 H-a), and the storage layout below.
+///      Every external call the hook makes goes through `src/libraries/SafeCall.sol` (from D3).
+///      STORAGE LAYOUT (D5, owner packing rules): values fixed at deployment are immutable (`baseFee`, the pool key
+///      and id); timelock-settable values sit in three packed slots, each holding one call-out target with its gas
+///      cap and the parameters read together with it, so one swap reads at most three cold slots (two on the
+///      paused / oracle-failure paths, where the fee is the immutable base fee):
+///        A `_a` — oracle | oracleGas | maxOracleAge | oracleAlertAge | surchargePaused | maxPoolOracleDeviationBps
+///                 (beforeSwap first; afterSwap's alerts)
+///        B `_b` — trigger | triggerGas | minFee | maxFee (beforeSwap, trigger path)
+///        C `_c` — riskEngine | riskGas | maxMultiplierWad (beforeSwap's k cap on the trigger path; afterSwap)
+///      plus `_s` — strategyManager | bound (initialization and the liquidity gate; never read by a swap).
+///      `config()` rebuilds the HookConfig; setters keep their bounds and events.
 contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -93,6 +105,9 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         uint160 oracleSqrtPriceX96;
     }
 
+    /// @notice A call-out target (oracle, trigger, RiskEngine) must hold code (owner, 2026-12-03; set time only).
+    error CuratedHook__NoCode(address target);
+
     /// @notice Required tick spacing of the bound pool (ARCHITECTURE §3).
     int24 public constant TICK_SPACING = 60;
 
@@ -102,17 +117,64 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      from a faulty or compromised oracle. Without the bound such a timestamp would never go stale.
     uint256 public constant MAX_ORACLE_FUTURE_DRIFT = 5;
 
+    /// @notice Upper bound for maxOracleAge (owner, 2026-12-03): the widest heartbeat (10 min) plus slack.
+    uint256 public constant MAX_MAX_ORACLE_AGE = 900;
+
+    /// @notice Upper bound for maxPoolOracleDeviationBps (100%).
+    uint256 public constant MAX_DEVIATION_BPS = 10_000;
+
+    /// @notice Owner target: the extra gas a swap must carry so SafeCall's full-cap checks pass even if every callee
+    ///         burns its cap (`integratorMargin`). setConfig and the constructor reject caps above it (ARCHITECTURE §12).
+    uint256 public constant MAX_INTEGRATOR_MARGIN = 120_000;
+
+    /// @notice Call frames from the router down to the hook in the v4 unlock pattern (router → PoolManager.unlock →
+    ///         router.unlockCallback → PoolManager.swap → hook); each forwards at most 63/64 of its gas.
+    uint256 public constant ROUTER_DEPTH = 4;
+
     /// @notice USDC, currency1 of the only pool this hook accepts (currency0 is native ETH).
     Currency public immutable usdc;
 
-    address internal _strategyManager;
-    IPriceOracle internal _oracle;
-    IToxicityTrigger internal _trigger;
-    IRiskEngine internal _riskEngine;
-    HookConfig internal _config;
-    bool internal _surchargePaused;
-    PoolKey internal _poolKey;
-    PoolId internal _poolId;
+    /// @dev HookConfig.baseFee, fixed per pool in v1 (ARCHITECTURE §12): setConfig must keep it.
+    uint24 internal immutable _baseFee;
+
+    /// @dev The id of the only pool this hook accepts, fixed by (ETH, usdc, DYNAMIC_FEE_FLAG, 60, this).
+    PoolId internal immutable _id;
+
+    /// @dev Slot A: read first by beforeSwap (oracle call-out, pause, staleness); afterSwap's alerts read it warm.
+    struct SlotA {
+        IPriceOracle oracle;
+        uint24 oracleGas;
+        uint16 maxOracleAge;
+        uint16 oracleAlertAge;
+        bool surchargePaused;
+        uint16 maxPoolOracleDeviationBps;
+    }
+
+    /// @dev Slot B: beforeSwap's trigger path (trigger call-out and the fee clamp).
+    struct SlotB {
+        IToxicityTrigger trigger;
+        uint24 triggerGas;
+        uint24 minFee;
+        uint24 maxFee;
+    }
+
+    /// @dev Slot C: the RiskEngine call-out (afterSwap) and the k cap (beforeSwap, trigger path).
+    struct SlotC {
+        IRiskEngine riskEngine;
+        uint24 riskGas;
+        uint64 maxMultiplierWad;
+    }
+
+    /// @dev Not read by a swap: the StrategyManager (liquidity gate) and whether the pool is bound.
+    struct SlotS {
+        address strategyManager;
+        bool bound;
+    }
+
+    SlotA internal _a;
+    SlotB internal _b;
+    SlotC internal _c;
+    SlotS internal _s;
 
     // Pricing of the current swap, written by every beforeSwap and read by afterSwap of the same swap (D4). EIP-1153
     // transient storage: cleared at the end of the transaction. Only meaningful inside a swap.
@@ -130,7 +192,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     /// @param oracle_ Price oracle (A1).
     /// @param trigger_ Toxicity trigger (B1/B2/B3).
     /// @param riskEngine_ RiskEngine (C2).
-    /// @param config_ Initial parameters; must pass `FeeClamp.isValidConfig` and oracleAlertAge < maxOracleAge.
+    /// @param config_ Initial parameters; must pass `_checkConfig` (its baseFee becomes the immutable base fee).
     constructor(
         IPoolManager pm,
         address admin,
@@ -144,14 +206,19 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             admin == address(0) || Currency.unwrap(usdc_) == address(0) || address(oracle_) == address(0)
                 || address(trigger_) == address(0) || address(riskEngine_) == address(0)
         ) revert CuratedHook__ParameterOutOfBounds();
+        _checkCode(address(oracle_));
+        _checkCode(address(trigger_));
+        _checkCode(address(riskEngine_));
+        _baseFee = config_.baseFee;
         _checkConfig(config_);
 
         usdc = usdc_;
+        _id = _expectedKey(usdc_).toId();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _oracle = oracle_;
-        _trigger = trigger_;
-        _riskEngine = riskEngine_;
-        _config = config_;
+        _a.oracle = oracle_;
+        _b.trigger = trigger_;
+        _c.riskEngine = riskEngine_;
+        _storeConfig(config_);
         emit OracleSet(address(oracle_));
         emit TriggerSet(address(trigger_));
         emit RiskEngineSet(address(riskEngine_));
@@ -174,42 +241,68 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
 
     /// @inheritdoc ICuratedHook
     function strategyManager() external view returns (address) {
-        return _strategyManager;
+        return _s.strategyManager;
     }
 
     /// @inheritdoc ICuratedHook
     function oracle() external view returns (IPriceOracle) {
-        return _oracle;
+        return _a.oracle;
     }
 
     /// @inheritdoc ICuratedHook
     function trigger() external view returns (IToxicityTrigger) {
-        return _trigger;
+        return _b.trigger;
     }
 
     /// @inheritdoc ICuratedHook
     function riskEngine() external view returns (IRiskEngine) {
-        return _riskEngine;
+        return _c.riskEngine;
     }
 
     /// @inheritdoc ICuratedHook
-    function config() external view returns (HookConfig memory) {
-        return _config;
+    function config() external view returns (HookConfig memory c) {
+        SlotA memory a = _a;
+        SlotB memory b = _b;
+        SlotC memory k = _c;
+        c = HookConfig({
+            baseFee: _baseFee,
+            minFee: b.minFee,
+            maxFee: b.maxFee,
+            maxMultiplierWad: k.maxMultiplierWad,
+            oracleAlertAge: a.oracleAlertAge,
+            maxOracleAge: a.maxOracleAge,
+            oracleGas: a.oracleGas,
+            triggerGas: b.triggerGas,
+            riskGas: k.riskGas,
+            maxPoolOracleDeviationBps: a.maxPoolOracleDeviationBps
+        });
     }
 
     /// @inheritdoc ICuratedHook
     function surchargePaused() external view returns (bool) {
-        return _surchargePaused;
+        return _a.surchargePaused;
     }
 
     /// @inheritdoc ICuratedHook
-    function poolKey() external view returns (PoolKey memory) {
-        return _poolKey;
+    /// @dev Zero until the pool is bound (afterInitialize), then the only key this hook accepts.
+    function poolKey() external view returns (PoolKey memory key) {
+        if (_s.bound) key = _expectedKey(usdc);
     }
 
     /// @inheritdoc ICuratedHook
+    /// @dev Zero until the pool is bound.
     function poolId() external view returns (PoolId) {
-        return _poolId;
+        return _s.bound ? _id : PoolId.wrap(bytes32(0));
+    }
+
+    /// @notice Extra gas a swap must carry so SafeCall's full-cap checks pass even if all three callees burn their
+    ///         caps: Σ requiredGas(cap), then × 64/63 (rounded up) for each of the ROUTER_DEPTH frames above the hook.
+    ///         The configured caps must keep it ≤ MAX_INTEGRATOR_MARGIN (README, "Integrators: gas limit for swaps").
+    function integratorMargin(uint256 oracleGas, uint256 triggerGas, uint256 riskGas) public pure returns (uint256 m) {
+        m = SafeCall.requiredGas(oracleGas) + SafeCall.requiredGas(triggerGas) + SafeCall.requiredGas(riskGas);
+        for (uint256 i; i < ROUTER_DEPTH; ++i) {
+            m = (m * 64 + 62) / 63;
+        }
     }
 
     /// @inheritdoc ICuratedHook
@@ -232,68 +325,75 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      bound this always reverts `CuratedHook__StrategyAlreadyRegistered`: the once-only check also enforces
     ///      "before pool initialization".
     function registerStrategyManager(address strategyManager_) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        if (_strategyManager != address(0)) revert CuratedHook__StrategyAlreadyRegistered();
+        if (_s.strategyManager != address(0)) revert CuratedHook__StrategyAlreadyRegistered();
         if (strategyManager_ == address(0)) revert CuratedHook__ParameterOutOfBounds();
-        _strategyManager = strategyManager_;
+        _s.strategyManager = strategyManager_;
         emit StrategyManagerRegistered(strategyManager_);
     }
 
     // ================================================================== parameters (timelock)
 
     /// @inheritdoc ICuratedHook
+    /// @dev Non-zero (`ParameterOutOfBounds`) and holding code (`CuratedHook__NoCode`): a call-out to an address
+    ///      without code returns nothing, so every swap would silently fail open.
     function setOracle(IPriceOracle newOracle) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (address(newOracle) == address(0)) revert CuratedHook__ParameterOutOfBounds();
-        _oracle = newOracle;
+        _checkCode(address(newOracle));
+        _a.oracle = newOracle;
         emit OracleSet(address(newOracle));
     }
 
     /// @inheritdoc ICuratedHook
+    /// @dev Non-zero and holding code, as `setOracle`.
     function setTrigger(IToxicityTrigger newTrigger) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (address(newTrigger) == address(0)) revert CuratedHook__ParameterOutOfBounds();
-        _trigger = newTrigger;
+        _checkCode(address(newTrigger));
+        _b.trigger = newTrigger;
         emit TriggerSet(address(newTrigger));
     }
 
     /// @inheritdoc ICuratedHook
+    /// @dev Non-zero and holding code, as `setOracle`.
     function setRiskEngine(IRiskEngine newRiskEngine) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (address(newRiskEngine) == address(0)) revert CuratedHook__ParameterOutOfBounds();
-        _riskEngine = newRiskEngine;
+        _checkCode(address(newRiskEngine));
+        _c.riskEngine = newRiskEngine;
         emit RiskEngineSet(address(newRiskEngine));
     }
 
     /// @inheritdoc ICuratedHook
-    /// @dev D1 checks the fee/multiplier config and oracleAlertAge < maxOracleAge; D5 adds the gas-cap bounds.
+    /// @dev Every bound in `_checkConfig` (baseFee must equal the deployed one). Writes slots A, B and C, keeping the
+    ///      call-out targets and the pause flag.
     function setConfig(HookConfig calldata newConfig) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _checkConfig(newConfig);
-        _config = newConfig;
+        _storeConfig(newConfig);
         emit ConfigSet(newConfig);
     }
 
     // ================================================================== risk levers
 
     /// @inheritdoc ICuratedHook
-    /// @dev Admin (timelock): any value in [1e18, 2e18] (FeeClamp bounds). Guardian: only ≤ the current cap, still
-    ///      ≥ 1e18, else `CuratedHook__NotRiskReducing`. Anyone else: AccessControlUnauthorizedAccount(GUARDIAN_ROLE).
+    /// @dev Any value in [1e18, 2e18] (FeeClamp bounds, else `ParameterOutOfBounds`), from the timelock or GUARDIAN_ROLE.
+    ///      Guardian may tighten; the timelock, or the Guardian contract when its provenance rules allow
+    ///      (design/changes/F1.md, H-a), may relax: the hook trusts the Guardian contract, which alone holds
+    ///      GUARDIAN_ROLE and enforces who may relax (`IGuardian.setBy`). Anyone else:
+    ///      AccessControlUnauthorizedAccount(caller, GUARDIAN_ROLE).
     function setMaxMultiplier(uint256 newMaxMultiplierWad) external {
         if (newMaxMultiplierWad < WAD || newMaxMultiplierWad > FeeClamp.MAX_MULTIPLIER_WAD) {
             revert CuratedHook__ParameterOutOfBounds();
         }
-        if (!hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) {
-            _checkRole(Roles.GUARDIAN_ROLE);
-            if (newMaxMultiplierWad > _config.maxMultiplierWad) revert CuratedHook__NotRiskReducing();
-        }
-        _config.maxMultiplierWad = newMaxMultiplierWad;
+        if (!hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) _checkRole(Roles.GUARDIAN_ROLE);
+        // forge-lint: disable-next-line(unsafe-typecast) — ≤ 2e18 < 2^64, checked above.
+        _c.maxMultiplierWad = uint64(newMaxMultiplierWad);
         emit MaxMultiplierSet(newMaxMultiplierWad);
     }
 
     /// @inheritdoc ICuratedHook
-    /// @dev Admin (timelock): pause or unpause. Guardian: pause only (unpause → `CuratedHook__NotRiskReducing`).
+    /// @dev Pause or unpause, from the timelock or GUARDIAN_ROLE. Guardian may tighten; the timelock, or the Guardian
+    ///      contract when its provenance rules allow (design/changes/F1.md, H-a), may relax.
     function setSurchargePaused(bool paused) external {
-        if (!hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) {
-            _checkRole(Roles.GUARDIAN_ROLE);
-            if (!paused) revert CuratedHook__NotRiskReducing();
-        }
-        _surchargePaused = paused;
+        if (!hasRole(DEFAULT_ADMIN_ROLE, msg.sender)) _checkRole(Roles.GUARDIAN_ROLE);
+        _a.surchargePaused = paused;
         emit SurchargePausedSet(paused);
     }
 
@@ -313,17 +413,17 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         ) revert CuratedHook__ParameterOutOfBounds();
         if (key.fee != LPFeeLibrary.DYNAMIC_FEE_FLAG) revert CuratedHook__NotDynamicFee(key.fee);
         if (key.tickSpacing != TICK_SPACING) revert CuratedHook__InvalidTickSpacing(key.tickSpacing);
-        if (_strategyManager == address(0)) revert CuratedHook__StrategyNotRegistered();
-        if (PoolId.unwrap(_poolId) != bytes32(0)) revert CuratedHook__PoolAlreadyBound();
+        SlotS memory st = _s;
+        if (st.strategyManager == address(0)) revert CuratedHook__StrategyNotRegistered();
+        if (st.bound) revert CuratedHook__PoolAlreadyBound();
         return this.beforeInitialize.selector;
     }
 
-    /// @dev Binds the PoolKey (one pool per hook). RiskEngine accumulators start at zero (C2).
-    function _afterInitialize(address, PoolKey calldata key, uint160, int24) internal override returns (bytes4) {
-        _poolKey = key;
-        PoolId id = key.toId();
-        _poolId = id;
-        emit PoolBound(id);
+    /// @dev Binds the pool (one pool per hook). beforeInitialize admitted only the key matching `_expectedKey`, whose id
+    ///      is the immutable `_id`. RiskEngine accumulators start at zero (C2).
+    function _afterInitialize(address, PoolKey calldata, uint160, int24) internal override returns (bytes4) {
+        _s.bound = true;
+        emit PoolBound(_id);
         return this.afterInitialize.selector;
     }
 
@@ -356,6 +456,8 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     /// @dev Fail-open pricing (ARCHITECTURE §5): returns `_price(...).fee | OVERRIDE_FEE_FLAG` and records the pricing
     ///      in transient storage for afterSwap. Never reverts because of the oracle or the trigger; reverts
     ///      `SafeCall__InsufficientGas` only when the swap itself carries too little gas (T22).
+    ///      `virtual` only so the test-only gas probe (test/gas/CuratedHookGasBreakdown.t.sol) can time it; nothing in
+    ///      src overrides it.
     function _beforeSwap(address, PoolKey calldata, SwapParams calldata params, bytes calldata)
         internal
         virtual
@@ -385,6 +487,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      When the oracle read failed, `oracleAge` is type(uint256).max in both the SwapRecord and SwapClassified
     ///      (CuratedTypes `SwapRecord.oracleAge`) and `oraclePrice` is 0. The only revert left is
     ///      `SafeCall__InsufficientGas` when the swap carries too little gas to forward the riskGas cap (T22).
+    ///      `virtual` only so the test-only gas probe can time it step by step; nothing in src overrides it.
     function _afterSwap(address, PoolKey calldata, SwapParams calldata params, BalanceDelta delta, bytes calldata)
         internal
         virtual
@@ -392,7 +495,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         returns (bytes4, int128)
     {
         Pricing memory p = _swapPricing();
-        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(_poolId);
+        (uint160 sqrtPriceAfter, int24 tickAfter,,) = poolManager.getSlot0(_id);
         SwapRecord memory r = SwapRecord({
             zeroForOne: params.zeroForOne,
             amount0: delta.amount0(),
@@ -408,7 +511,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         });
         _recordRisk(r);
         emit SwapClassified(
-            _poolId, r.zeroForOne, r.amount0, r.amount1, r.feePips, r.multiplierWad, r.flagged, r.oracleAge, r.feeReason
+            _id, r.zeroForOne, r.amount0, r.amount1, r.feePips, r.multiplierWad, r.flagged, r.oracleAge, r.feeReason
         );
         _alerts(p, sqrtPriceAfter);
         return (this.afterSwap.selector, 0);
@@ -428,13 +531,15 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      The pool price is read from the PoolManager with StateLibrary (extsload) directly, not through SafeCall:
     ///      the PoolManager is the trusted caller of this callback, not a swappable dependency (SafeCall's scope is the
     ///      oracle, the trigger and afterSwap's call-outs, §5).
+    ///      Storage: slot A always; slots B and C only on the trigger path (D5 layout).
     function _price(bool zeroForOne, int256 amountSpecified) internal view returns (Pricing memory p) {
-        uint24 baseFee = _config.baseFee;
+        uint24 baseFee = _baseFee;
         p.fee = baseFee;
         p.multiplierWad = WAD;
+        SlotA memory a = _a;
 
         (bool ok, bytes memory data) = SafeCall.staticcallExact(
-            address(_oracle), _config.oracleGas, abi.encodeCall(IPriceOracle.read, ()), ORACLE_READ_RETURN_LENGTH
+            address(a.oracle), a.oracleGas, abi.encodeCall(IPriceOracle.read, ()), ORACLE_READ_RETURN_LENGTH
         );
         OracleState memory o;
         if (ok) {
@@ -449,7 +554,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             p.oracleSqrtPriceX96 = uint160(o.sqrtPriceX96);
         }
 
-        if (_surchargePaused) {
+        if (a.surchargePaused) {
             p.reason = FEE_REASON_SURCHARGE_PAUSED;
             return p;
         }
@@ -457,15 +562,16 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             p.reason = FEE_REASON_ORACLE_FAILED;
             return p;
         }
-        if (p.oracleAge > _config.maxOracleAge) {
+        if (p.oracleAge > a.maxOracleAge) {
             p.reason = FEE_REASON_ORACLE_STALE;
             return p;
         }
 
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(_poolId);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(_id);
+        SlotB memory b = _b;
         (ok, data) = SafeCall.staticcallExact(
-            address(_trigger),
-            _config.triggerGas,
+            address(b.trigger),
+            b.triggerGas,
             abi.encodeCall(IToxicityTrigger.multiplier, (zeroForOne, amountSpecified, sqrtPriceX96, o)),
             TRIGGER_RETURN_LENGTH
         );
@@ -475,10 +581,10 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         }
 
         uint256 m = abi.decode(data, (uint256));
-        uint256 cap = _config.maxMultiplierWad;
+        uint256 cap = _c.maxMultiplierWad;
         if (m > cap) m = cap;
         p.multiplierWad = m;
-        p.fee = FeeClamp.fee(baseFee, m, cap, _config.minFee, _config.maxFee);
+        p.fee = FeeClamp.fee(baseFee, m, cap, b.minFee, b.maxFee);
         p.reason = m > WAD ? FEE_REASON_SURCHARGED : FEE_REASON_BASE;
     }
 
@@ -498,11 +604,9 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
 
     /// @dev Step 2 of afterSwap: the fail-open RiskEngine call and the events derived from its `RiskUpdate`.
     function _recordRisk(SwapRecord memory r) internal {
+        SlotC memory c = _c;
         (bool ok, bytes memory data) = SafeCall.callExact(
-            address(_riskEngine),
-            _config.riskGas,
-            abi.encodeCall(IRiskEngine.recordSwap, (r)),
-            RISK_RECORD_RETURN_LENGTH
+            address(c.riskEngine), c.riskGas, abi.encodeCall(IRiskEngine.recordSwap, (r)), RISK_RECORD_RETURN_LENGTH
         );
         RiskUpdate memory u;
         if (ok) {
@@ -510,7 +614,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
             ok = _validRiskUpdate(u);
         }
         if (!ok) {
-            emit Alert(_poolId, ALERT_RISK_FAILED, 0);
+            emit Alert(_id, ALERT_RISK_FAILED, 0);
             return;
         }
         if (u.flags & RISK_FLAG_HEDGE_NEEDED != 0) {
@@ -519,7 +623,7 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
         }
         if (u.flags & RISK_FLAG_LEFT_RANGE != 0) {
             // forge-lint: disable-next-line(unsafe-typecast) — `_validRiskUpdate` bounds both to [MIN_TICK, MAX_TICK].
-            emit OutOfRange(_poolId, r.tickAfter, int24(u.tickLower), int24(u.tickUpper));
+            emit OutOfRange(_id, r.tickAfter, int24(u.tickLower), int24(u.tickUpper));
         }
     }
 
@@ -544,14 +648,15 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
     ///      deviates from the oracle price by more than maxPoolOracleDeviationBps. TRIGGER_FAILED (value 0) when the
     ///      fee fell back because of the trigger.
     function _alerts(Pricing memory p, uint160 sqrtPriceAfter) internal {
-        PoolId id = _poolId;
+        PoolId id = _id;
         if (!p.oracleOk) {
             emit Alert(id, ALERT_ORACLE_FAILED, 0);
         } else {
-            if (p.oracleAge > _config.maxOracleAge) emit Alert(id, ALERT_ORACLE_STALE, p.oracleAge);
-            else if (p.oracleAge > _config.oracleAlertAge) emit Alert(id, ALERT_ORACLE_AGE, p.oracleAge);
+            SlotA memory a = _a;
+            if (p.oracleAge > a.maxOracleAge) emit Alert(id, ALERT_ORACLE_STALE, p.oracleAge);
+            else if (p.oracleAge > a.oracleAlertAge) emit Alert(id, ALERT_ORACLE_AGE, p.oracleAge);
             uint256 dev = _deviationBps(sqrtPriceAfter, p.oracleSqrtPriceX96);
-            if (dev > _config.maxPoolOracleDeviationBps) emit Alert(id, ALERT_POOL_ORACLE_DEVIATION, dev);
+            if (dev > a.maxPoolOracleDeviationBps) emit Alert(id, ALERT_POOL_ORACLE_DEVIATION, dev);
         }
         if (p.reason == FEE_REASON_TRIGGER_FAILED) emit Alert(id, ALERT_TRIGGER_FAILED, 0);
     }
@@ -587,14 +692,66 @@ contract CuratedHook is BaseHook, AccessControl, ICuratedHook {
 
     /// @dev Reverts `CuratedHook__NotStrategyManager(sender)` unless `sender` is the registered StrategyManager.
     function _checkStrategy(address sender) internal view {
-        if (sender != _strategyManager) revert CuratedHook__NotStrategyManager(sender);
+        if (sender != _s.strategyManager) revert CuratedHook__NotStrategyManager(sender);
     }
 
-    /// @dev Config checks shared by the constructor and `setConfig` (D5 adds the gas-cap bounds).
-    function _checkConfig(HookConfig memory c) internal pure {
+    /// @dev Config bounds shared by the constructor and `setConfig` (ARCHITECTURE §12, owner 2026-12-03); any failure
+    ///      → `CuratedHook__ParameterOutOfBounds`:
+    ///      - baseFee == the deployed base fee (fixed per pool in v1);
+    ///      - FeeClamp.isValidConfig: minFee ≤ baseFee ≤ maxFee ≤ MAX_LP_FEE, 1e18 ≤ maxMultiplierWad ≤ 2e18;
+    ///      - oracleAlertAge < maxOracleAge ≤ MAX_MAX_ORACLE_AGE (900 s); the lower bound heartbeat < oracleAlertAge
+    ///        is off-chain (deploy and parameter scripts, D5 tests);
+    ///      - maxPoolOracleDeviationBps ≤ 10,000;
+    ///      - each gas cap in [1, 2^24) and integratorMargin(caps) ≤ MAX_INTEGRATOR_MARGIN (120k), which is the
+    ///        binding upper bound (Σ caps ≲ 96k).
+    ///      The widths of the packed slots follow from these bounds.
+    function _checkConfig(HookConfig memory c) internal view {
         if (
-            !FeeClamp.isValidConfig(c.baseFee, c.minFee, c.maxFee, c.maxMultiplierWad)
-                || c.oracleAlertAge >= c.maxOracleAge
+            c.baseFee != _baseFee || !FeeClamp.isValidConfig(c.baseFee, c.minFee, c.maxFee, c.maxMultiplierWad)
+                || c.oracleAlertAge >= c.maxOracleAge || c.maxOracleAge > MAX_MAX_ORACLE_AGE
+                || c.maxPoolOracleDeviationBps > MAX_DEVIATION_BPS || !_validCap(c.oracleGas)
+                || !_validCap(c.triggerGas) || !_validCap(c.riskGas)
+                || integratorMargin(c.oracleGas, c.triggerGas, c.riskGas) > MAX_INTEGRATOR_MARGIN
         ) revert CuratedHook__ParameterOutOfBounds();
+    }
+
+    function _validCap(uint256 cap) internal pure returns (bool) {
+        return cap != 0 && cap <= type(uint24).max;
+    }
+
+    /// @dev Writes a checked config into slots A, B and C, keeping the targets and the pause flag.
+    /// forge-lint: disable-next-item(unsafe-typecast) — every narrowing below is bounded by `_checkConfig`.
+    function _storeConfig(HookConfig memory c) internal {
+        SlotA memory a = _a;
+        a.oracleGas = uint24(c.oracleGas);
+        a.maxOracleAge = uint16(c.maxOracleAge);
+        a.oracleAlertAge = uint16(c.oracleAlertAge);
+        a.maxPoolOracleDeviationBps = uint16(c.maxPoolOracleDeviationBps);
+        _a = a;
+        SlotB memory b = _b;
+        b.triggerGas = uint24(c.triggerGas);
+        b.minFee = c.minFee;
+        b.maxFee = c.maxFee;
+        _b = b;
+        SlotC memory k = _c;
+        k.riskGas = uint24(c.riskGas);
+        k.maxMultiplierWad = uint64(c.maxMultiplierWad);
+        _c = k;
+    }
+
+    /// @dev Reverts `CuratedHook__NoCode(target)` unless `target` holds code (set time only; never on a swap).
+    function _checkCode(address target) internal view {
+        if (target.code.length == 0) revert CuratedHook__NoCode(target);
+    }
+
+    /// @dev The only pool this hook accepts: native ETH / `usdc_`, dynamic fee, tick spacing 60, this hook.
+    function _expectedKey(Currency usdc_) internal view returns (PoolKey memory) {
+        return PoolKey({
+            currency0: Currency.wrap(address(0)),
+            currency1: usdc_,
+            fee: LPFeeLibrary.DYNAMIC_FEE_FLAG,
+            tickSpacing: TICK_SPACING,
+            hooks: IHooks(address(this))
+        });
     }
 }

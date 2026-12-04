@@ -73,7 +73,7 @@ abstract contract AfterSwapTestBase is BeforeSwapTestBase {
         harness = CuratedHookHarness(address(curatedHook));
         // Deviation alerts are tested on their own; elsewhere the bound is out of reach.
         HookConfig memory c = defaultHookConfig();
-        c.maxPoolOracleDeviationBps = type(uint256).max;
+        c.maxPoolOracleDeviationBps = 10_000;
         curatedHook.setConfig(c);
     }
 
@@ -509,7 +509,7 @@ contract CuratedHookAfterSwapTest is AfterSwapTestBase {
     }
 
     function test_noCodeRiskEngine_failOpen() public {
-        curatedHook.setRiskEngine(IRiskEngine(makeAddr("eoaRisk")));
+        vm.etch(address(mockRisk), ""); // the setter refuses no-code targets (D5); code can still disappear later
         (Vm.Log[] memory logs, BalanceDelta delta) = _swapLogs(true);
         _assertClassified(logs, delta, true, 3000, 1e18, 0, FEE_REASON_BASE);
         _assertAlert(logs, ALERT_RISK_FAILED, 0);
@@ -574,37 +574,10 @@ contract CuratedHookAfterSwapTest is AfterSwapTestBase {
     // ================================================================== gas starvation (T22)
 
     /// @notice Too little gas to forward the riskGas cap: the swap reverts SafeCall__InsufficientGas, wrapped by v4
-    ///         as an afterSwap failure; with enough gas the same swap succeeds.
+    ///         as an afterSwap failure (the riskGas cap exceeds the oracle cap, so a gas limit exists that passes
+    ///         beforeSwap and fails afterSwap); with enough gas the same swap succeeds.
     function test_afterSwap_insufficientGas_reverts() public {
-        HookConfig memory c = defaultHookConfig();
-        c.riskGas = 5_000_000;
-        curatedHook.setConfig(c);
-        SwapParams memory params =
-            SwapParams({zeroForOne: true, amountSpecified: -int256(ETH_IN), sqrtPriceLimitX96: MIN_PRICE_LIMIT});
-        PoolSwapTest.TestSettings memory settings =
-            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false});
-
-        vm.prank(alice);
-        try swapRouter.swap{value: ETH_IN, gas: 3_000_000}(key, params, settings, "") {
-            fail("expected SafeCall__InsufficientGas");
-        } catch (bytes memory err) {
-            assertEq(bytes4(err), CustomRevert.WrappedError.selector, "wrapped by v4");
-            (address target, bytes4 sel, bytes memory reason,) = abi.decode(_tail(err), (address, bytes4, bytes, bytes));
-            assertEq(target, address(curatedHook));
-            assertEq(sel, IHooks.afterSwap.selector);
-            assertEq(bytes4(reason), SafeCall.SafeCall__InsufficientGas.selector);
-            (, uint256 required) = abi.decode(_tail(reason), (uint256, uint256));
-            assertEq(required, uint256(5_000_000) * 64 / 63 + 5000, "requiredGas(cap)");
-        }
-
-        vm.prank(alice);
-        swapRouter.swap{value: ETH_IN, gas: 20_000_000}(key, params, settings, "");
-    }
-
-    function _tail(bytes memory b) internal pure returns (bytes memory out) {
-        out = new bytes(b.length - 4);
-        for (uint256 i; i < out.length; ++i) {
-            out[i] = b[i + 4];
-        }
+        uint256 r = curatedHook.config().riskGas;
+        _assertInsufficientGasThenOk(IHooks.afterSwap.selector, r, r);
     }
 }

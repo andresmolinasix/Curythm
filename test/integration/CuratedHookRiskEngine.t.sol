@@ -32,7 +32,7 @@ abstract contract RealRiskEngineBase is AfterSwapTestBase {
         curatedHook.setRiskEngine(IRiskEngine(address(engine)));
         HookConfig memory c = defaultHookConfig();
         c.riskGas = budgetHookConfig().riskGas;
-        c.maxPoolOracleDeviationBps = type(uint256).max;
+        c.maxPoolOracleDeviationBps = 10_000;
         curatedHook.setConfig(c);
         _pushPosition(SEED_TICK_LOWER, SEED_TICK_UPPER, 0);
     }
