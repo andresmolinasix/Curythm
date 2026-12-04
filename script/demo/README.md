@@ -1,5 +1,43 @@
 # Curythm demo: replicate it on your machine
 
+**Keep the fees. Price the stale quote.**
+
+## The problem
+
+Liquidity providers on ETH/USDC lose money to stale quotes. We compared about two years of 1-second CEX prices with
+every swap in the 0.05% and 0.30% ETH/USDC pools on Base and Unichain (about 126 million price ticks and 7 million
+swaps):
+
+- **Passive LPs lose in both fee tiers:** $9–$11 per $10k of in-range liquidity per day, roughly 35–40% a year.
+- **The loss is adverse selection.** In the 0.05% pool, realised LVR is 0.91× the theoretical bound: the fee deters
+  almost none of the arbitrage.
+- **It arrives on volatile days, within seconds.** Most of the loss comes from trades executed within a second of a
+  CEX move; calm days are roughly break-even.
+- **Raising the static fee doesn't help.** Capital moves between tiers until both earn the same; the static fee is an
+  equilibrium, not a lever.
+- **The loss comes from stale prices, not identifiable bad actors.** It is spread across many senders, including
+  routed retail flow. The defence is to price the mispricing, not to blacklist traders.
+- **The gap is closable with a modest surcharge.** If arbitrage-like trades alone paid about 1.32× the base fee, the
+  pool would break even at unchanged volume.
+
+## What Curythm does
+
+One pool, one hook, three keepers, on Uniswap v4:
+
+- **A dynamic-fee hook** prices every swap against a 2-of-3 signed, USDC-denominated oracle. A swap that chases a
+  fresh price move (within 12 seconds) pays a surcharge, 0.60%; everything else pays the base fee, 0.30%. Ordinary
+  users are never penalised for trading against the move.
+- **A vault** (ERC-4626, USDC in, shares out) is the pool's only liquidity provider. Shares are priced at NAV, valued
+  at the oracle price, never the pool price.
+- **A strategy** keeps the vault's capital in one concentrated range around the oracle price and re-centres it when
+  the market leaves the range.
+- **A risk engine** tracks the book's ETH exposure and raises a hedge intent when it leaves its band; a hedge keeper
+  shorts ETH perps.
+- **Safety guards** pause deposits and redemptions automatically when the oracle is stale or the pool drifts too far
+  from it. No role can block withdrawals, and an emergency exit mode can pull all liquidity.
+
+## This demo
+
 This runs the whole Curated Liquidity stack on a local Anvil fork of Unichain Sepolia: the hook, the signed oracle,
 the vault, the strategy, the risk engine and a hedge reporter. It also runs the web app and a volatility scenario you
 start from the browser. Everything is local and uses throwaway keys and test tokens; nothing is sent to a real network.
@@ -138,3 +176,27 @@ PYTHONIOENCODING=utf-8 python script/demo/scenario.py --env script/demo/.out/env
 
 Keys: the deploy creates fresh random keys for the admin, keeper and oracle signers on every start. They exist only on
 your local fork and are written only to git-ignored files (`script/demo/.out/`, `frontend/.env.local`).
+
+## Status (2026-12-04)
+
+**On `main`, reviewed and merged.** Each piece passes the full local gate: tests, fuzz and invariant tests,
+differential checks against an independent Python model, Slither, and coverage.
+- The CuratedHook with the 0.30% / 0.60% dynamic fee and the 12-second toxic-flow trigger.
+- The 2-of-3 signed PriceOracle with its change bound.
+- The RiskEngine and the Guardian with its timelock.
+- The StrategyManager with NAV at the oracle price, its safety guards, and the re-centre (merged today, including a
+  fix for a vault double-count that a malicious swap venue could have triggered).
+
+**Built, in review.** Fallback pull/restore and the emergency exit mode (task E4). Withdrawals stay open while the
+liquidity is pulled.
+
+**Demo-only for now.** The holding rule of the oracle (stand-in contract), the perp hedge (simulated reporter), the
+external swap venue (priced at the oracle) and the test USDC. See "What is real and what is simulated" above.
+
+**Next.**
+1. The production vault and its deposit deployment.
+2. Hedge accounting against a real perp venue.
+3. The oracle holding rule.
+4. A public deployment on Unichain Sepolia (scripted, not yet broadcast).
+5. Live data on the Fees, Hedge and Oracle screens.
+6. An external audit before mainnet.
