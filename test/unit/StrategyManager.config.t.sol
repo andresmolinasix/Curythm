@@ -11,7 +11,6 @@ import {RECENTRE_METHOD_B, RangeConfig, RecentreParams} from "../../src/interfac
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {ILendingAdapter} from "../../src/interfaces/ILendingAdapter.sol";
 import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
-import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
 
 import {StrategyManagerFixtures, VaultStub} from "../utils/StrategyManagerFixtures.sol";
 
@@ -234,24 +233,19 @@ contract StrategyManagerConfigTest is StrategyManagerFixtures {
     /// @notice Every function owned by a later task reverts `StrategyManager__NotImplemented()` (list in changes/E1.md).
     function test_stubs_revertNotImplemented() public {
         RecentreParams memory rp;
-        bytes[] memory calls = new bytes[](17);
-        calls[0] = abi.encodeCall(IStrategyManager.shouldRecentre, ());
-        calls[1] = abi.encodeCall(IStrategyManager.targetRange, ());
-        calls[2] = abi.encodeCall(IStrategyManager.recentre, (rp));
-        calls[3] = abi.encodeCall(IStrategyManager.pokeEdge, ());
-        calls[4] = abi.encodeCall(IStrategyManager.deployIdle, (rp));
-        calls[5] = abi.encodeCall(IStrategyManager.reducePosition, (1, rp));
-        calls[6] = abi.encodeCall(IStrategyManager.pull, ());
-        calls[7] = abi.encodeCall(IStrategyManager.restore, (rp));
-        calls[8] = abi.encodeCall(IStrategyManager.sendMarginToVenue, (1));
-        calls[9] = abi.encodeCall(IStrategyManager.returnMarginFromVenue, (1));
-        calls[10] = abi.encodeCall(IStrategyManager.setFallbackActive, (true));
-        calls[11] = abi.encodeCall(IStrategyManager.setFallbackActive, (false));
-        calls[12] = abi.encodeCall(IStrategyManager.setExitMode, (true));
-        calls[13] = abi.encodeCall(IStrategyManager.setVenueDepositAddress, (alice));
-        calls[14] = abi.encodeCall(IStrategyManager.setMaxMarginTransfer, (1));
-        calls[15] = abi.encodeCall(IStrategyManager.setSwapAdapter, (ISwapAdapter(alice)));
-        calls[16] = abi.encodeCall(IStrategyManager.setLendingAdapter, (ILendingAdapter(alice), false));
+        bytes[] memory calls = new bytes[](12);
+        calls[0] = abi.encodeCall(IStrategyManager.pokeEdge, ());
+        calls[1] = abi.encodeCall(IStrategyManager.reducePosition, (1, rp));
+        calls[2] = abi.encodeCall(IStrategyManager.pull, ());
+        calls[3] = abi.encodeCall(IStrategyManager.restore, (rp));
+        calls[4] = abi.encodeCall(IStrategyManager.sendMarginToVenue, (1));
+        calls[5] = abi.encodeCall(IStrategyManager.returnMarginFromVenue, (1));
+        calls[6] = abi.encodeCall(IStrategyManager.setFallbackActive, (true));
+        calls[7] = abi.encodeCall(IStrategyManager.setFallbackActive, (false));
+        calls[8] = abi.encodeCall(IStrategyManager.setExitMode, (true));
+        calls[9] = abi.encodeCall(IStrategyManager.setVenueDepositAddress, (alice));
+        calls[10] = abi.encodeCall(IStrategyManager.setMaxMarginTransfer, (1));
+        calls[11] = abi.encodeCall(IStrategyManager.setLendingAdapter, (ILendingAdapter(alice), false));
         for (uint256 i; i < calls.length; ++i) {
             (bool ok, bytes memory ret) = address(sm).call(calls[i]);
             assertFalse(ok, "stub must revert");
