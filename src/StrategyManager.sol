@@ -9,6 +9,8 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FixedPoint128} from "@uniswap/v4-core/src/libraries/FixedPoint128.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -85,8 +87,16 @@ interface IHeldOracle {
 ///      E4. NAV terms from later tasks are 0 here: `hedgeEquity`, `marginInTransit` (E6), `accruedCosts`.
 ///
 ///      Idle balances are internal accounting (`idleEth` / `idleUsdc`), not `balanceOf`: tokens sent here directly
-///      are not counted in NAV. Uncollected pool fees are not in NAV either; the PoolManager credits them to idle on
-///      the next add or remove of the position.
+///      are not counted in NAV.
+///
+///      **Uncollected pool fees are in NAV, live (owner, 2026-12-03).** `positionValue` = principal + fees owed to the
+///      position, both at the oracle price. Fees owed are computed exactly as the PoolManager will pay them on the next
+///      add or remove (v4 `Position.update`): (feeGrowthInside − feeGrowthInsideLast) × L / 2¹²⁸ per token, from
+///      `StateLibrary.getFeeGrowthInside` and the position's stored `feeGrowthInside*LastX128`; no state change. So
+///      NAV doesn't jump when fees are collected. A `PoolManager.donate` to the pool (T26, ungated) is fee growth for
+///      the in-range position, which is only the strategy's: it raises NAV at once, for the holders at that moment.
+///      E5's `test_donate_cannotSkewNavPerShare` builds on this: a donation only adds value to existing shares, and
+///      the 10 bps deposit/withdraw haircut is what prices a deposit-before / withdraw-after round trip around it.
 contract StrategyManager is IStrategyManager, AccessControl {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
@@ -106,6 +116,8 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @notice Default pool-vs-oracle deviation bound (see the contract NatSpec for the method and numbers).
     uint256 public constant DEFAULT_POOL_ORACLE_DEVIATION_BPS = 100;
     /// @notice Bounds on each band width (`widthBelowBps`, `widthAboveBps`); the default shape is 460 / 430.
+    ///         The width, edge-dwell and slippage bounds are provisional until E2, which proposes final values from the
+    ///         backtest (owner, 2026-12-03).
     uint256 public constant MIN_WIDTH_BPS = 50;
     uint256 public constant MAX_WIDTH_BPS = 5000;
     /// @notice `edgeDwell` (T_edge) at most one day.
@@ -284,6 +296,12 @@ contract StrategyManager is IStrategyManager, AccessControl {
         return 0;
     }
 
+    /// @notice Fees the PoolManager owes the active position now (ETH wei, USDC 1e6), counted in `nav().positionValue`.
+    ///         Equal to what the next add or remove collects. Contract-local view (not in IStrategyManager).
+    function uncollectedFees() external view returns (uint256 fees0, uint256 fees1) {
+        return _uncollectedFees(_position);
+    }
+
     /// @inheritdoc IStrategyManager
     function nav() public view returns (NavBreakdown memory breakdown) {
         OracleState memory o = _checkedOracle();
@@ -415,7 +433,8 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     /// @inheritdoc IStrategyManager
     /// @dev Bounds: widths in [50, 5000] bps each; `edgeBufferBps` below both widths; `edgeDwell` ≤ 1 day; method
-    ///      A or B; `maxSlippageBps` in [1, 500]; `maxPoolOracleDeviationBps` in [50, 500].
+    ///      A or B; `maxSlippageBps` in [1, 500] (widths, dwell and slippage provisional until E2);
+    ///      `maxPoolOracleDeviationBps` in [50, 500] (provisional until I3).
     function setRangeConfig(RangeConfig calldata config) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _checkRangeConfig(config);
         _rangeConfig = config;
@@ -477,10 +496,10 @@ contract StrategyManager is IStrategyManager, AccessControl {
         ) revert StrategyManager__InvalidRange(tickLower, tickUpper);
         OracleState memory o = _checkedOracle();
         _checkPoolOracleDeviation(o);
-        delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)));
         _position = Position({
             tickLower: tickLower, tickUpper: tickUpper, liquidity: p.liquidity + liquidity, salt: POSITION_SALT
-        });
+        }); // effects before the PoolManager interaction
+        delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)));
         _pushPosition();
     }
 
@@ -489,14 +508,15 @@ contract StrategyManager is IStrategyManager, AccessControl {
     function _removeLiquidity(uint128 liquidity) internal returns (BalanceDelta delta) {
         Position memory p = _position;
         if (liquidity == 0 || liquidity > p.liquidity) revert StrategyManager__InvalidLiquidity(liquidity);
-        delta = _modify(p.tickLower, p.tickUpper, -int256(uint256(liquidity)));
+        (int24 tickLower, int24 tickUpper) = (p.tickLower, p.tickUpper);
         p.liquidity -= liquidity;
         if (p.liquidity == 0) {
             p.tickLower = 0;
             p.tickUpper = 0;
             p.salt = bytes32(0);
         }
-        _position = p;
+        _position = p; // effects before the PoolManager interaction
+        delta = _modify(tickLower, tickUpper, -int256(uint256(liquidity)));
         _pushPosition();
     }
 
@@ -595,17 +615,32 @@ contract StrategyManager is IStrategyManager, AccessControl {
     }
 
     /// @dev NAV at oracle `price` (USDC per ETH, 1e18) and `sqrtPriceX96` (the same price, pool orientation), all in
-    ///      USDC (1e6), rounded down: position amounts from `LPMath.amountsRaw` at the oracle sqrt price, ETH valued at
-    ///      `price`. hedgeEquity, marginInTransit and accruedCosts are 0 until E6.
+    ///      USDC (1e6), rounded down: position principal from `LPMath.amountsRaw` at the oracle sqrt price plus the
+    ///      uncollected fees (`_uncollectedFees`), ETH valued at `price`. hedgeEquity, marginInTransit and accruedCosts
+    ///      are 0 until E6.
     function _navAt(uint256 price, uint160 sqrtPriceX96) internal view returns (NavBreakdown memory b) {
         Position memory p = _position;
         if (p.liquidity != 0) {
             (uint256 amount0, uint256 amount1) = LPMath.amountsRaw(sqrtPriceX96, p.tickLower, p.tickUpper, p.liquidity);
-            b.positionValue = Math.mulDiv(amount0, price, ETH_VALUE_DIVISOR) + amount1;
+            (uint256 fees0, uint256 fees1) = _uncollectedFees(p);
+            b.positionValue = Math.mulDiv(amount0 + fees0, price, ETH_VALUE_DIVISOR) + amount1 + fees1;
         }
         b.idleUsdc = _idleUsdc;
         b.idleEthValue = Math.mulDiv(_idleEth, price, ETH_VALUE_DIVISOR);
         b.total = b.positionValue + b.idleUsdc + b.idleEthValue;
+    }
+
+    /// @dev Fees the PoolManager owes the active position now (ETH wei, USDC 1e6), exactly as v4 `Position.update`
+    ///      computes them on the next modify: (feeGrowthInside − feeGrowthInsideLast) × L / 2¹²⁸, wrapping subtraction.
+    function _uncollectedFees(Position memory p) internal view returns (uint256 fees0, uint256 fees1) {
+        if (p.liquidity == 0) return (0, 0);
+        (uint256 inside0, uint256 inside1) = poolManager.getFeeGrowthInside(poolId, p.tickLower, p.tickUpper);
+        (, uint256 last0, uint256 last1) =
+            poolManager.getPositionInfo(poolId, address(this), p.tickLower, p.tickUpper, POSITION_SALT);
+        unchecked {
+            fees0 = FullMath.mulDiv(inside0 - last0, p.liquidity, FixedPoint128.Q128);
+            fees1 = FullMath.mulDiv(inside1 - last1, p.liquidity, FixedPoint128.Q128);
+        }
     }
 
     function _checkRangeConfig(RangeConfig memory c) internal pure {

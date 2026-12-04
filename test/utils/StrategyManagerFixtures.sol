@@ -121,8 +121,16 @@ abstract contract StrategyManagerFixtures is CuratedHookFixtures {
         sm.setRangeConfig(c);
     }
 
-    /// @notice The NAV the E1 rules give, computed independently: position via LPMath at the oracle sqrt price, ETH
-    ///         at the oracle price, USDC (1e6), rounded down.
+    /// @notice Oracle exactly at the pool price (same sqrtPriceX96, price derived from it), timestamp now.
+    function anchorOracleToPool() internal {
+        uint160 sp = poolSqrtPrice();
+        oracle.setPrice(LPMath.priceWadFromSqrtPriceX96(sp), block.timestamp);
+        oracle.setSqrtPrice(sp);
+    }
+
+    /// @notice The NAV the E1 rules give: principal via LPMath at the oracle sqrt price plus the uncollected fees, ETH
+    ///         at the oracle price, USDC (1e6), rounded down. Fees come from `sm.uncollectedFees()`; the fee tests check
+    ///         that view independently against what the PoolManager pays on collection.
     function expectedNav() internal view returns (uint256 positionValue, uint256 idleEthValue, uint256 total) {
         uint256 price = oraclePrice();
         if (sm.activePosition().liquidity != 0) {
@@ -132,7 +140,8 @@ abstract contract StrategyManagerFixtures is CuratedHookFixtures {
                 sm.activePosition().tickUpper,
                 sm.activePosition().liquidity
             );
-            positionValue = Math.mulDiv(a0, price, 1e30) + a1;
+            (uint256 f0, uint256 f1) = sm.uncollectedFees();
+            positionValue = Math.mulDiv(a0 + f0, price, 1e30) + a1 + f1;
         }
         idleEthValue = Math.mulDiv(sm.idleEth(), price, 1e30);
         total = positionValue + idleEthValue + sm.idleUsdc();
