@@ -127,7 +127,7 @@ export const reservePoolAbi = [
   },
 ] as const;
 
-// --- Coverage hook --------------------------------------------------------------
+// --- Coverage hook -------------------------------------------------------------
 
 export const coverageHookAbi = [
   {
@@ -261,6 +261,55 @@ export const stateViewAbi = [
       { name: "tick", type: "int24" },
       { name: "protocolFee", type: "uint24" },
       { name: "lpFee", type: "uint24" },
+    ],
+  },
+  {
+    type: "function",
+    name: "getLiquidity",
+    stateMutability: "view",
+    inputs: [{ name: "poolId", type: "bytes32" }],
+    outputs: [{ name: "liquidity", type: "uint128" }],
+  },
+  {
+    type: "function",
+    name: "getTickBitmap",
+    stateMutability: "view",
+    inputs: [
+      { name: "poolId", type: "bytes32" },
+      { name: "tick", type: "int16" },
+    ],
+    outputs: [{ name: "tickBitmap", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "getTickLiquidity",
+    stateMutability: "view",
+    inputs: [
+      { name: "poolId", type: "bytes32" },
+      { name: "tick", type: "int24" },
+    ],
+    outputs: [
+      { name: "liquidityGross", type: "uint128" },
+      { name: "liquidityNet", type: "int128" },
+    ],
+  },
+] as const;
+
+// --- Uniswap v4 PoolManager (Swap events only) ------------------------------
+
+export const poolManagerAbi = [
+  {
+    type: "event",
+    name: "Swap",
+    inputs: [
+      { name: "id", type: "bytes32", indexed: true },
+      { name: "sender", type: "address", indexed: true },
+      { name: "amount0", type: "int128", indexed: false },
+      { name: "amount1", type: "int128", indexed: false },
+      { name: "sqrtPriceX96", type: "uint160", indexed: false },
+      { name: "liquidity", type: "uint128", indexed: false },
+      { name: "tick", type: "int24", indexed: false },
+      { name: "fee", type: "uint24", indexed: false },
     ],
   },
 ] as const;

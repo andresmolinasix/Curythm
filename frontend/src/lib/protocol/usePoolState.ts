@@ -7,7 +7,7 @@ import { sqrtPriceX96ToPrice } from "./poolMath";
 
 /** Live slot0 of the primary ETH / USDC pool. */
 export function usePoolState() {
-  const { data, isLoading, isError } = useReadContract({
+  const { data, isLoading, isError, dataUpdatedAt } = useReadContract({
     address: STATE_VIEW_ADDRESS,
     abi: stateViewAbi,
     functionName: "getSlot0",
@@ -22,5 +22,7 @@ export function usePoolState() {
     price: data ? sqrtPriceX96ToPrice(data[0]) : undefined,
     isLoading,
     isError,
+    /** When the last read landed; changes on every successful poll. */
+    updatedAt: dataUpdatedAt,
   };
 }

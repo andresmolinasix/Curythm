@@ -2,7 +2,7 @@
 
 import { ExternalLink, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useEffect } from "react";
-import { useReadContract, useWaitForTransactionReceipt, useWriteContract } from "wagmi";
+import { useReadContract, useWaitForTransactionReceipt } from "wagmi";
 import { Button, Row } from "@/components/ui";
 import { RangeStrip } from "@/components/range-strip";
 import { TxStatus } from "@/components/tx-status";
@@ -18,7 +18,7 @@ import {
 } from "@/lib/protocol/addresses";
 import { unichainSepolia } from "@/lib/protocol/chain";
 import { formatAddress, formatDivergence, formatUsdc, formatWadUsd } from "@/lib/protocol/format";
-import { useEnsureUnichainSepolia } from "@/lib/protocol/useEnsureChain";
+import { useGuardedWrite } from "@/lib/protocol/useGuardedWrite";
 import { usePoolState } from "@/lib/protocol/usePoolState";
 import { cn } from "@/lib/utils";
 
@@ -36,15 +36,17 @@ export function PositionCard({
   position,
   onRemove,
   showActions = true,
+  compact = false,
 }: {
   position: KnownPosition;
   onRemove?: () => void;
   showActions?: boolean;
+  /** One-line row for lists in modules. */
+  compact?: boolean;
 }) {
   const positionId = computePositionId(position.tickLower, position.tickUpper, position.tokenId);
   const ready = useWalletReady();
   const { tick } = usePoolState();
-  const ensureChain = useEnsureUnichainSepolia();
 
   const positionRead = useReadContract({
     address: COVERAGE_HOOK_ADDRESS,
@@ -68,8 +70,8 @@ export function PositionCard({
     query: { refetchInterval: 6000 },
   });
 
-  const renew = useWriteContract();
-  const poke = useWriteContract();
+  const renew = useGuardedWrite();
+  const poke = useGuardedWrite();
   const renewReceipt = useWaitForTransactionReceipt({ hash: renew.data, chainId: unichainSepolia.id });
   const pokeReceipt = useWaitForTransactionReceipt({ hash: poke.data, chainId: unichainSepolia.id });
 
@@ -88,8 +90,7 @@ export function PositionCard({
   const state = coverageStyle(data?.coverageState);
   const [divergence, downside] = divergenceRead.data ?? [0n, false];
 
-  const write = async (which: "renewCoverage" | "pokeDivergence") => {
-    if (!(await ensureChain())) return;
+  const write = (which: "renewCoverage" | "pokeDivergence") => {
     const target = which === "renewCoverage" ? renew : poke;
     target.writeContract({
       address: COVERAGE_HOOK_ADDRESS,
@@ -105,12 +106,45 @@ export function PositionCard({
   const lastIsRenew = renew.submittedAt >= poke.submittedAt;
   const active = lastIsRenew ? { w: renew, r: renewReceipt } : { w: poke, r: pokeReceipt };
 
+  if (compact) {
+    const statusLabel = positionRead.isLoading
+      ? "Reading…"
+      : notRegistered
+        ? "Not registered"
+        : isClosed
+          ? "Closed"
+          : state.label;
+    return (
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-6 px-5 py-3">
+        <div className="min-w-0">
+          <p className="tnum text-[0.75rem]">
+            #{position.tokenId.toString()} <span className="text-faint">ETH/USDC</span>
+          </p>
+          <p className={cn("mt-1 inline-flex items-center gap-1.5 text-xs", isClosed || notRegistered ? "text-muted" : state.text)}>
+            <span className={cn("size-1.5 rounded-full", isClosed || notRegistered ? "bg-suspended" : state.dot)} />
+            {statusLabel}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="eyebrow">IL now</p>
+          <p className={cn("tnum mt-1  text-[0.78rem]", divergence > 0n && (downside ? "text-lapsed" : "text-active"))}>
+            {formatDivergence(divergence, downside, 2)}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="eyebrow">Owed</p>
+          <p className="tnum mt-1 text-[0.78rem]">{formatUsdc(liabilityRead.data ?? 0n)}</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <article className={cn("rounded-2xl border bg-panel/80 p-5 sm:p-6", state.ring)}>
+    <article className={cn("surface rounded-2xl p-5 transition-colors sm:p-6", state.ring)}>
       <header className="flex items-start justify-between gap-3">
         <div>
-          <p className="font-display text-lg font-semibold">
-            ETH / USDC <span className="font-mono text-sm font-normal text-muted">#{position.tokenId.toString()}</span>
+          <p className="text-base font-semibold tracking-tight">
+            ETH / USDC <span className="tnum text-sm font-normal text-muted">#{position.tokenId.toString()}</span>
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
             {positionRead.isLoading ? (
@@ -118,8 +152,8 @@ export function PositionCard({
             ) : notRegistered ? (
               <span className="text-muted">Not registered with the hook</span>
             ) : (
-              <span className={cn("inline-flex items-center gap-1.5 font-medium", state.text)}>
-                <span className={cn("size-2 rounded-full", state.dot)} />
+              <span className={cn("inline-flex items-center gap-1.5 rounded-full border border-current/25 bg-current/[0.06] px-2 py-0.5 font-medium", isClosed ? "text-muted" : state.text)}>
+                <span className={cn("size-1.5 rounded-full", isClosed ? "bg-suspended" : state.dot)} />
                 {isClosed ? "Closed" : `Coverage ${state.label.toLowerCase()}`}
               </span>
             )}

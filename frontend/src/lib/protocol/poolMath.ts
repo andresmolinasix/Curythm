@@ -30,8 +30,11 @@ export function pairedAmount1(
   return (liquidity * (sqrtPriceX96 - sqrtPriceAX96)) / Q96;
 }
 
+const compactPrice = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
 export function formatPrice(value: number): string {
   if (!Number.isFinite(value)) return "—";
-  if (value >= 1e9 || (value > 0 && value < 1e-4)) return value.toExponential(3);
+  if (value >= 1e15 || (value > 0 && value < 1e-4)) return value.toExponential(2);
+  if (value >= 1e6) return compactPrice.format(value);
   return value.toLocaleString("en-US", { maximumFractionDigits: value >= 100 ? 2 : 6 });
 }

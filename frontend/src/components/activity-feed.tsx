@@ -32,7 +32,7 @@ function describe(log: DecodedLog): Pick<Entry, "text" | "tone"> | null {
   const a = (log.args ?? {}) as Record<string, never>;
   switch (log.eventName) {
     case "PositionOpened":
-      return { text: `Position opened by ${formatAddress(a.registrant)}`, tone: "text-accent" };
+      return { text: `Position opened by ${formatAddress(a.registrant)}`, tone: "text-accent-ink" };
     case "PositionClosed":
       return { text: "Position closed" };
     case "PremiumAccrued":
@@ -126,7 +126,8 @@ export function ActivityFeed({ className }: { className?: string }) {
   return (
     <Panel
       className={className}
-      title="Protocol activity"
+      title="Event tape"
+      flush
       aside={
         <span className="inline-flex items-center gap-1.5 text-xs text-muted">
           <span className={cn("size-1.5 rounded-full", status === "live" ? "live-dot bg-active" : status === "error" ? "bg-lapsed" : "bg-faint")} />
@@ -135,14 +136,14 @@ export function ActivityFeed({ className }: { className?: string }) {
       }
     >
       {entries.length === 0 ? (
-        <p className="text-sm text-muted">
+        <p className="p-4 text-sm text-muted sm:p-5">
           {status === "loading" ? "Loading recent events…" : "No coverage or reserve events in the last few hours. New ones appear here as they happen."}
         </p>
       ) : (
-        <ol className="max-h-[26rem] space-y-0 overflow-y-auto pr-1">
+        <ol className="max-h-[26rem] overflow-y-auto">
           {entries.map((entry) => (
-            <li key={entry.key} className="flex items-baseline gap-3 border-b border-line py-2.5 text-sm last:border-none">
-              <span className="tnum w-20 shrink-0 font-mono text-[0.7rem] text-faint">#{entry.block.toString()}</span>
+            <li key={entry.key} className="flex items-baseline gap-3 border-b border-line px-5 py-2.5 text-[0.8125rem] last:border-none">
+              <span className="tnum w-20 shrink-0 text-[0.7rem] text-faint" title="Block number">#{entry.block.toString()}</span>
               <span className={cn("flex-1", entry.tone ?? "text-text")}>{entry.text}</span>
               {entry.hash ? (
                 <a
