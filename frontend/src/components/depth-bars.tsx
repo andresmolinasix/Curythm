@@ -78,8 +78,8 @@ export function DepthBars({
         )}
 
         {/* Zone edges */}
-        {[zone.lower, zone.upper].map((t) => (
-          <line key={t} x1={x(t)} x2={x(t)} y1="0" y2="100" className="stroke-accent" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+        {(["lower", "upper"] as const).map((side) => (
+          <line key={side} x1={x(zone[side])} x2={x(zone[side])} y1="0" y2="100" className="stroke-accent" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         ))}
       </svg>
 
