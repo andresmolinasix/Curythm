@@ -227,3 +227,36 @@ jobs:
             exit 0
           fi
           python -m pytest $dirs -q -rs
+
+  replay:
+    name: Replay (Forge)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - run: forge soldeer install
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # Always runs; skips internally until the harness exists. replay/ci_replay.sh (lane H) regenerates the JSON
+      # chunks from the committed events into replay/out/; then the replay profile runs replay/forge/.
+      - name: Replay the committed fixtures
+        run: |
+          if [ ! -d replay/forge ]; then
+            echo "replay/forge/ does not exist yet; replay skipped."
+            exit 0
+          fi
+          forge fmt --check replay/forge
+          pip install -r keepers/requirements.txt -r replay/requirements.txt
+          bash replay/ci_replay.sh
+          FOUNDRY_PROFILE=replay forge test -vv
