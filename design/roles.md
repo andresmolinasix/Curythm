@@ -26,7 +26,7 @@ Contract-to-contract bindings (fixed addresses, not roles):
 | StrategyManager → `RiskEngine.setPosition` | `RiskEngine.bind` | `RiskEngine__NotStrategyManager` |
 | hedge reporter → `RiskEngine.setHedgePosition` | `RiskEngine.bind` | `RiskEngine__NotHedgeReporter` |
 | StrategyManager → hook add/remove liquidity | `CuratedHook.registerStrategyManager` (admin, once) | liquidity gate (D2) |
-| vault → `StrategyManager.onDeposit` / `payWithdrawal` | E (constructor/wiring) | "only the vault" |
+| vault → `StrategyManager.onDeposit` / `payWithdrawal` | `StrategyManager.bindVault` (admin, once; E1) | "only the vault" |
 
 No role id is ever shared between a human key and a contract on the same target: on the hook, strategy and vault the
 guardian is a contract; the multisig and monitor act **only** through it, so every tighten updates the flag and the
@@ -81,8 +81,10 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `recentre`, `reducePosition`, `pull`, `restore`, `sendMarginToVenue`, `returnMarginFromVenue` | K | slippage/deadline bounds; `restore` blocked in exit mode; margin ≤ `maxMarginTransferUsdc`, only to the timelock-set venue; **minimum interval between re-centres and between pulls, timelock-settable and bounded (owner, 2026-12-03; E acceptance)** |
 | `pokeEdge` | anyone | state only |
 | `onDeposit`, `payWithdrawal` | the vault | — |
+| `bindVault(vault)` (E1, approved 2026-12-03) | A, **once** (deployer during S1) | binds the vault; a second call reverts; zero address reverts |
 | `setFallbackActive(true)`, `setExitMode(true)` | G (the Guardian contract) | tighten |
-| `setFallbackActive(false)`, `setExitMode(false)` | A; G only as decided in `design/changes/F1.md` | relax |
+| `setFallbackActive(false)` | A; G (the Guardian contract, which enforces provenance, F3) | relax |
+| `setExitMode(false)` | A; G (the Guardian's `leaveExit` is itself timelock-only) | relax |
 | `setVenueDepositAddress`, `setMaxMarginTransfer`, `setRangeConfig`, `setSwapAdapter`, `setLendingAdapter` | A | bounds in code |
 | `revokeKeeper(keeper)` (approved, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
 
@@ -93,7 +95,7 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `deposit`/`mint`, `withdraw`/`redeem` (buffer), `requestRedeem`, `claim` | anyone | deposits blocked while `depositsPaused` |
 | `processQueue` | K, or anyone while the head is overdue | `CuratedVault__NotKeeperAndNotOverdue` |
 | `setDepositsPaused(true)` | G (the Guardian contract) | tighten |
-| `setDepositsPaused(false)` | A; G only as decided in `design/changes/F1.md` | relax |
+| `setDepositsPaused(false)` | A; G (the Guardian contract, which enforces provenance, F3) | relax |
 | `setDepositCap`, `setBufferTargetBps`, `setMaxQueueDelay` | A | bounds in code |
 | `revokeKeeper(keeper)` (approved, `design/changes/F1.md` §3) | G (the Guardian contract) | revokes `KEEPER_ROLE` only; never grants |
 
@@ -104,17 +106,19 @@ implemented by the named lane (its tests must use `RoleMatrix`).
 | `report` | anyone (relay); signature from a `HEDGE_REPORTER_ROLE` key, bounded |
 | `setBounds` | A |
 
-### Guardian (F3/F4, interface)
+### Guardian (F3, built: `src/Guardian.sol`)
 
 | Function | Who | Applies to |
 |---|---|---|
-| `tightenSurcharge(REDUCED)` | G (multisig) or M (monitor) | hook `setMaxMultiplier(reducedMultiplierWad)` |
-| `tightenSurcharge(OFF)` | G or M | hook `setSurchargePaused(true)` |
+| `tightenSurcharge(REDUCED)` | G (multisig) or M (monitor) | saves the hook cap; hook `setMaxMultiplier(min(reducedMultiplierWad, cap))` |
+| `tightenSurcharge(OFF)` | G or M | hook `setSurchargePaused(true)` (from NORMAL: both steps, both recorded) |
 | `activateFallback` | G or M | strategy `setFallbackActive(true)` |
 | `pauseDeposits` | G or M | vault `setDepositsPaused(true)` |
-| `enterExit` | **G (multisig) only, never M** (owner, 2026-12-03: the "withdrawal pause" of the decision is exit mode; withdrawals stay open in exit mode, ARCHITECTURE §11) | strategy `setExitMode(true)` + vault `setDepositsPaused(true)` |
-| `relaxSurcharge`, `deactivateFallback`, `unpauseDeposits`, `leaveExit` | A always; **G (multisig) when every step being cleared was set by M** (§3) | the inverse target call |
-| `setReducedMultiplier` | A | — |
+| `enterExit` | **G (multisig) only, never M** (owner, 2026-12-03: the "withdrawal pause" of the decision is exit mode; withdrawals stay open in exit mode, ARCHITECTURE §11) | strategy `setExitMode(true)` + vault `setDepositsPaused(true)` if not already paused (then provenance MULTISIG; else unchanged) |
+| `relaxSurcharge`, `deactivateFallback`, `unpauseDeposits` | A always; **G (multisig) when every step being cleared was set by M** (§3) | the inverse target call; relax to NORMAL restores the saved hook cap only if the hook cap still equals what the Guardian applied (`MaxMultiplierRestored`), else keeps the timelock's value (`MaxMultiplierRestoreSkipped`) (owner, F3 Q1) |
+| `unpauseDeposits` during exit mode | nobody: `Guardian__ExitModeActive()` (contract-local error, owner F3 Q3); leave exit first | — |
+| `leaveExit` | A only | strategy `setExitMode(false)`; deposits stay paused |
+| `setReducedMultiplier` | A; in [1e18, 2e18) | — ; applied at the next NORMAL → REDUCED step only (owner, F3 Q2); to lower k now the timelock calls `hook.setMaxMultiplier` |
 | `revokeKeeper(keeper, reason)` (approved, `design/changes/F1.md` §3) | G (multisig) only, never M | strategy + vault `revokeKeeper(keeper)` |
 
 ## 3. Tighten and relax (owner, 2026-12-03)
@@ -187,7 +191,7 @@ bounds and only after its delay.
   making GUARDIAN_ROLE the role admin would also let it grant. Approved (`design/changes/F1.md` §3, R-a, 2026-12-03): `IGuardian.revokeKeeper(keeper, reason)` (GUARDIAN_ROLE on the Guardian only,
   not the monitor) calls `revokeKeeper(keeper)` on the strategy and the vault, which only the Guardian contract
   (GUARDIAN_ROLE) may call and which can only revoke `KEEPER_ROLE`. `getRoleAdmin(KEEPER_ROLE)` stays 0x00.
-  Until E and F3 build it, revocation waits for the timelock delay (48 h); the stop-gap is the guardian flags
+  F3 built the Guardian side (`Guardian.revokeKeeper`); until E builds the target side, revocation waits for the timelock delay (48 h); the stop-gap is the guardian flags
   (fallback / exit) and the keeper bounds above.
 
 | Path | Revoke KEEPER_ROLE | Grant KEEPER_ROLE |
@@ -210,7 +214,7 @@ Order, in one script (I2, `script/Deploy.s.sol`), aborting before step 6 if any 
 
 1. Deploy every contract with `admin = deployer`.
 2. Initialize the pool (hook `beforeInitialize`: admin only).
-3. `RiskEngine.bind(hook, strategy, reporter)`; read the bound addresses back.
+3. `RiskEngine.bind(hook, strategy, reporter)`; `StrategyManager.bindVault(vault)` (once); read the bound addresses back.
 4. Grant: `GUARDIAN_ROLE` on hook/strategy/vault → the Guardian contract; on the Guardian → the multisig;
    `MONITOR_ROLE` on the Guardian → the monitor; `KEEPER_ROLE` on strategy/vault → one address per keeper job;
    `ORACLE_SIGNER_ROLE` → the signers (constructor); `HEDGE_REPORTER_ROLE` → the reporter key.
