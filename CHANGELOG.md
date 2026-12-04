@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### F4a — Guardian against the real targets, trigger table
+- F4a: `test/integration/GuardianRealTargets.t.sol`, the Guardian over the real CuratedHook and the real
+  StrategyManager (E1), with the vault mocked until E5: revokeKeeper fan-out revokes KEEPER_ROLE only on the real
+  strategy; only the Guardian may call it; the Guardian can't grant (fuzz over every Guardian route); all-or-nothing
+  against the real strategy, valid before and after E4; hook and vault flags leave the strategy untouched. The F4b
+  tests (`_postE4`, `_postE5`) are written and skipped. `design/guardian.md`: the trigger table (metric → threshold →
+  flag → caller → target effect → relax), the non-flag actions, the relax rules and the T21 test map.
+
 ### E1 — StrategyManager (positions, liquidity path, NAV guards)
 - **E1 `StrategyManager`** (`src/StrategyManager.sol`): the hook's only liquidity sender. Adds and removes go through `poolManager.unlock` → `unlockCallback`, which accepts only the PoolManager and only for an unlock the strategy started (transient flag). One active range, fixed salt `POSITION_SALT`. Idle ETH and USDC are internal accounting: direct transfers are not counted, and `receive()` accepts ETH from the PoolManager only. Every change pushes `RiskEngine.setPosition(position, idleEth)` (the RiskEngine is read from the hook).
   - **NAV at the oracle price:** position principal comes from `LPMath.amountsRaw` at the oracle `sqrtPriceX96`, and ETH is valued at the oracle `price`, in USDC 1e6, rounded down. `hedgeEquity`, `marginInTransit` and `accruedCosts` are 0 until E6.
