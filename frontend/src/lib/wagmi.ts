@@ -1,6 +1,6 @@
 import { createConfig, http } from "wagmi";
-import { injected } from "wagmi/connectors";
-import { unichainSepolia } from "@/lib/protocol/chain";
+import { injected, mock } from "wagmi/connectors";
+import { LOCAL_WALLET, unichainSepolia } from "@/lib/protocol/chain";
 
 /** Id of the only connector: the MetaMask browser extension. */
 export const METAMASK_EXTENSION_ID = "metaMask";
@@ -12,7 +12,11 @@ export const METAMASK_EXTENSION_ID = "metaMask";
  */
 export const wagmiConfig = createConfig({
   chains: [unichainSepolia],
-  connectors: [injected({ target: "metaMask", shimDisconnect: true })],
+  connectors: [
+    injected({ target: "metaMask", shimDisconnect: true }),
+    // Local Anvil fork only: a test wallet whose transactions Anvil signs (impersonated account), no MetaMask.
+    ...(LOCAL_WALLET ? [mock({ accounts: [LOCAL_WALLET], features: { reconnect: true } })] : []),
+  ],
   // Don't list every wallet the browser announces; this app works with MetaMask.
   multiInjectedProviderDiscovery: false,
   transports: {

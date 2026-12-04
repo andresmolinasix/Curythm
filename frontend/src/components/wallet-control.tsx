@@ -4,7 +4,7 @@ import { ChevronDown, Copy, ExternalLink, LoaderCircle, LogOut, Wallet } from "l
 import { useEffect, useRef, useState } from "react";
 import { useAccount, useBalance, useConnect, useConnectors, useDisconnect } from "wagmi";
 import { Button } from "@/components/ui";
-import { unichainSepolia } from "@/lib/protocol/chain";
+import { LOCAL_WALLET, unichainSepolia } from "@/lib/protocol/chain";
 import { useEnsureUnichainSepolia } from "@/lib/protocol/useEnsureChain";
 import { formatAddress, formatEth } from "@/lib/protocol/format";
 import { cn, errorMessage } from "@/lib/utils";
@@ -79,6 +79,15 @@ export function WalletControl({ className, block = false }: { className?: string
     }
   };
 
+  /** Local fork only: connect the built-in test wallet (Anvil signs for it), no MetaMask involved. */
+  const connectLocal = () =>
+    run(async () => {
+      const connector = connectors.find((c) => c.id === "mock");
+      if (!connector) throw new Error("The local test wallet isn't configured (NEXT_PUBLIC_LOCAL_WALLET).");
+      setStep("account");
+      await connectAsync({ connector, chainId: unichainSepolia.id });
+    });
+
   const connectMetaMask = () =>
     run(async () => {
       const hasExtension = Boolean((window as { ethereum?: { isMetaMask?: boolean } }).ethereum?.isMetaMask);
@@ -119,9 +128,15 @@ export function WalletControl({ className, block = false }: { className?: string
   if (!isConnected || !address) {
     return (
       <div className={cn("relative", block && "w-full", className)}>
-        <Button variant="primary" size={block ? "lg" : "md"} className={cn(block && "w-full")} onClick={connectMetaMask} disabled={busy}>
+        <Button
+          variant="primary"
+          size={block ? "lg" : "md"}
+          className={cn(block && "w-full")}
+          onClick={LOCAL_WALLET ? connectLocal : connectMetaMask}
+          disabled={busy}
+        >
           {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Wallet className="size-4" />}
-          {busy ? busyLabel : "Connect wallet"}
+          {busy ? busyLabel : LOCAL_WALLET ? "Use local test wallet" : "Connect wallet"}
         </Button>
         {failureNote}
       </div>
