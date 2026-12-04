@@ -55,6 +55,8 @@ export function VaultScreen() {
   const sharesOut = useVaultPreview("deposit", assets);
   // Priced at NAV × (1 + h): the part of the deposit that stays with existing holders.
   const entryHaircut = (assets * HAIRCUT_BPS) / (BPS + HAIRCUT_BPS);
+  // The contract stores "no cap" as a huge number (type(uint256).max); anything above 1e15 USDC means uncapped.
+  const uncapped = vault.depositCap !== undefined && vault.depositCap >= 10n ** 21n;
   const room = nav !== undefined && vault.depositCap !== undefined ? (vault.depositCap > nav ? vault.depositCap - nav : 0n) : undefined;
   const approved = assets > 0n && account.allowance >= assets;
 
@@ -210,8 +212,8 @@ export function VaultScreen() {
             />
             <Stat
               label="Deposit cap"
-              value={vault.depositCap !== undefined ? formatUsdc(vault.depositCap) : dash}
-              hint={room !== undefined ? `${formatUsdc(room)} of room left` : undefined}
+              value={vault.depositCap === undefined ? dash : uncapped ? "No cap" : formatUsdc(vault.depositCap)}
+              hint={uncapped ? "Deposits are not limited" : room !== undefined ? `${formatUsdc(room)} of room left` : undefined}
             />
           </div>
 
