@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### E2 — RangePolicy method A (re-centre)
+- **State refactor (design/changes/E2-size.md, option A), no behaviour change.**
+  - All StrategyManager mutable state (vault, position, range config, idle ETH, idle USDC) moves into one `StrategyState` struct (`src/libraries/StrategyState.sol`, append-only), so feature libraries can take it as `StrategyState storage` and run by DELEGATECALL against a layout the compiler checks.
+  - Runtime size is unchanged (15,381 B).
+  - New size budget test `test_gas_size_strategyManagerRuntimeWithinBudget`: runtime ≤ 23,500 B, under EIP-170 (24,576 B). It uses the `test_gas` prefix so the unoptimized coverage run skips it.
+- **RangePolicy, Method A** (`src/StrategyManager.sol` + external libraries `src/libraries/RecentreLib.sol`, `src/libraries/StrategyMath.sol`, linked):
+  - `recentre(params)`: KEEPER_ROLE, `nonReentrant`.
+    - Checks, in order: deadline (T5); minimum interval (`StrategyManager__RecentreTooSoon(nextAllowed)`); `shouldRecentre()` (`RecentreNotNeeded`); Method A (Method B reverts `NotImplemented`, E2 scope is A).
+    - Removes all liquidity.
+    - Swaps only the removed capital (principal + collected fees) to the value split of `targetRange()` at the oracle price, through `swapAdapter`. Output is measured by balance difference, min out = max(`params.minAmountOut`, oracle value × (1 − `maxSlippageBps`)), and the USDC approval is reset to 0.
+    - In ONE unlock: reprices the empty pool to the signed oracle sqrtPrice (zero-liquidity price-limit swap, exact input 1 wei, no value moved), adds the largest L at `targetRange()`, then re-checks the pool-vs-oracle guard.
+    - The idle buffer is never used. Emits `Recentred` then `HedgeIntentRaised` every time, and clears the edge-dwell timer.
+  - **Owner decision (2026-12-04, option (a), relayed by the integrator):**
+    - Reprice the empty pool to the signed oracle sqrtPrice inside the strategy's own unlock, then re-add centred.
+    - Constraints: the position is empty, keeper path only, the oracle is fresh and not held.
+    - ARCHITECTURE §7 is read as "no value-moving rebalance swap in our own pool": Method A's imbalance swap still goes to the external venue.
+    - T25 (design/threat_model.md, updated here): the guard checks that the add target is the signed oracle price.
+    - E4 `restore` and E7 `deployIdle` use the same mechanism.
+  - `shouldRecentre()` uses the oracle price. Reason 1: out of band. Reason 2: in the edge zone (within `edgeBufferBps` of an edge) with the dwell timer started ≥ `edgeDwell` ago; immediately when `edgeDwell` = 0. No position → (false, 0).
+  - `pokeEdge()` (permissionless, state only): starts the timer in the edge zone or out of band (`EdgeDwellStarted`), clears it in the interior (`EdgeDwellCleared`).
+  - `targetRange()`: the tightest tick-aligned band containing [P·(1 − widthBelow), P·(1 + widthAbove)] at the oracle price.
+  - `setSwapAdapter` (timelock, code required, `SwapAdapterSet`).
+  - Contract-local:
+    - `setMinRecentreInterval` (timelock, [60 s, 1 h], default 5 min, `MinRecentreIntervalSet`);
+    - views `minRecentreInterval()`, `lastRecentre()`, `edgeDwellSince()`;
+    - errors `SwapAdapterNotSet`, `RecentreTooSoon`.
+  - `receive()` also accepts ETH from the swap adapter.
+- **RangeConfig bounds (provisional until I3; integrator ANSWER E2, 2026-12-04):** widths [100, 2000] bps (deploy default 461 / 433), `edgeBufferBps` ≤ half the narrower width, `edgeDwell` ≤ 1 h, `maxSlippageBps` [5, 200] (deploy default 50), deviation bound unchanged [50, 500]. The research backtest doesn't model edge dwell, so edge buffer and T_edge are not data-derived yet.
+- **NAV math** (`positionValue`, `deviationBps`) moved to StrategyMath for size. `nav()` / `totalNav()` and their guards stay in StrategyManager. Trade-off: `totalNav()` costs +4.4k gas warm (89,158 → 93,572, ≈ 5 %) for 1.8 KB of contract size. That is a view-path cost, not a hook callback; kept (integrator ANSWER E2, 2026-12-04).
+- **Reentrancy (integrator CHANGES E2, 2026-12-04; Slither):**
+  - `unlockCallback` now books both idle balances from the net unlock deltas (`_bookIdle`, with the `InsufficientIdle*` checks) before any settle / take (`_settleOrTake`). No ETH or token leaves before the books are final. This fixes Slither reentrancy-eth (High).
+  - `onDeposit` and `payWithdrawal` are `nonReentrant`, sharing the lock with `recentre`. Found while answering the CHANGES: a malicious swap adapter could deposit through the vault during `adapter.swap`. The deposit would be counted twice, once by `onDeposit` and once in the swap's balance difference, and it would also satisfy min out with no real output. Without the lock, `test_reentrancy_adapterDepositsThroughVault_reverts` showed idle USDC 500,000 USDC above the real balance.
+- **Sizes:** StrategyManager 20,210 B, RecentreLib 7,175 B, StrategyMath 7,721 B (design/changes/E2-size.md, "Measured after E2").
+
 ### F4a — Guardian against the real targets, trigger table
 - F4a: `test/integration/GuardianRealTargets.t.sol`, the Guardian over the real CuratedHook and the real
   StrategyManager (E1), with the vault mocked until E5: revokeKeeper fan-out revokes KEEPER_ROLE only on the real
