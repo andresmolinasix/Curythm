@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### F2b — post-D5 follow-up (skips removed, D5 bounds fuzz)
+- F2b: un-skipped the five post-D5 tests (Roles.t.sol `test_hook_guardianRelaxes_postD5`,
+  `testFuzz_hook_guardianMultiplier_postD5`; Guardian.hook.t.sol `test_hook_relax_postD5`,
+  `test_hook_timelockRelaxThroughGuardian_postD5`; Bounds.fuzz.t.sol
+  `test_regression_setConfig_baseFeeImmutable_20261203`); added timelocked bounds fuzz for D5's hook config bounds
+  (`testFuzz_boundsEnforced_hook_setConfig_gasCaps`, `_maxOracleAge`, `_deviation`); design/timelock.md §4 rows
+  updated.
+
 ### D5 — hook setters, bounds, packed storage
 - D5: CuratedHook storage packed (immutable baseFee and pool id; slots A/B/C, ≤ 3 cold slots per swap), setter bounds (baseFee fixed, oracleAlertAge < maxOracleAge ≤ 900 s, deviation ≤ 10,000 bps, gas caps in [1, 2^24), on-chain integrator margin ≤ 120,000), Guardian relax rule (F1 H-a), code required at oracle/trigger/RiskEngine, final default caps 10,800 / 10,200 / 56,100; hook-own gas 43,636 → 23,877 per swap.
 
