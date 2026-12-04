@@ -10,6 +10,7 @@
   (`MaxMultiplierRestored` / `MaxMultiplierRestoreSkipped`), `Guardian__ExitModeActive` for unpausing deposits during
   exit, `revokeKeeper` fan-out to strategy and vault (revoke only). design/roles.md: Guardian rows built,
   `StrategyManager.bindVault` (E1) added to the matrix, wiring table and S1 order.
+- F3: Bounds fuzz pins the hook's baseFee (immutable in D5); D5 setConfig regression tests (`test_regression_setConfig_counterexample_20261203`, `test_regression_setConfig_baseFeeImmutable_20261203`, skipped until D5).
 
 ### H2 — Forge replay harness
 - H2: Forge replay harness in `replay/forge/` (replay profile only). It replays H1 events against the real hooked pool: PriceOracle with 2-of-3 signed pushes, TimeWindowTrigger by default (CompositeTrigger with Gap off as an option, an opted-in δ labelled exploratory), RiskEngine and CuratedHook. The pool runs anchored (default) or free-running. It writes per-swap results and a run summary to `replay/out/results/<run>/`. Also: the exporter's `chunk` command, `replay/ci_replay.sh [latency]`, and the 2026-09-22 day fixture.
