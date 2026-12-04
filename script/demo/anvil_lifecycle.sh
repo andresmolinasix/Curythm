@@ -53,14 +53,15 @@ echo "  received $(python -c "print(($B1-$B0)/1e6)") USDC"; nav
 E=$(g RISK_ENGINE); RP=$(g HEDGE_REPORTER)
 echo "ENGINE=$E; REPORTER=$RP" >>"$OUT/env.sh"
 # The frontend's built-in local test wallet: a fresh address Anvil impersonates (sends its transactions without a
-# key or MetaMask), with test ETH; its USDC comes from the vault page's faucet button.
+# key or MetaMask), with test ETH and 10,000 test USDC (more from the vault page's faucet button).
 nk LW _lwk
 cast rpc anvil_impersonateAccount $LW --rpc-url $R >/dev/null
 cast rpc anvil_setBalance $LW 0x56BC75E2D63100000 --rpc-url $R >/dev/null
+cast send $U "mint(address,uint256)" $LW 10000000000 --private-key $KK --rpc-url $R >/dev/null
 echo "LW=$LW" >>"$OUT/env.sh"
 if [ -n "$FE" ]; then
   {
-    echo "# Anvil fork of Unichain Sepolia (chain id 1301): throwaway fork-only keys"
+    echo "# Anvil fork of Unichain Sepolia (own chain id): throwaway fork-only keys"
     cat "$OUT/frontend.env"
     echo "NEXT_PUBLIC_CURATED_STATE_VIEW=0xc199F1072a74D4e905ABa1A84d9a45E2546B6222"
     # "localhost" rather than 127.0.0.1: MetaMask refuses a new network whose RPC URL another network already uses.
@@ -73,6 +74,9 @@ if [ -n "$FE" ]; then
     echo "ORACLE_SIGNER_KEY_A=$SKA"
     echo "ORACLE_SIGNER_KEY_B=$SKB"
     echo "ORACLE_SIGNER_KEY_C=$SKC"
+    echo "# Volatility scenario panel on /strategy (demo only)"
+    echo "SCENARIO_DEMO_DIR=$(pwd -W 2>/dev/null || pwd)"
+    echo "SCENARIO_PYTHON=python"
   } >"$FE/.env.local"
   echo "frontend env written: $FE/.env.local (restart npm run dev)"
 fi
