@@ -107,6 +107,7 @@ contract CuratedHookTransientTest is BeforeSwapTestBase {
         startPrice = sqrtPriceX96ToPrice(TickMath.getSqrtPriceAtTick(START_TICK));
         mockTrigger.setMultiplier(2e18);
         mockTrigger.setDirectionFilter(1); // surcharge ETH sells only
+        _coverageRiskHeadroom();
     }
 
     /// @dev Deploys the harness instead of the plain hook (same constructor, same flags).

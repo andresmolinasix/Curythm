@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
-import {Vm} from "forge-std/Vm.sol";
+import {Vm, VmSafe} from "forge-std/Vm.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -75,6 +75,7 @@ abstract contract AfterSwapTestBase is BeforeSwapTestBase {
         HookConfig memory c = defaultHookConfig();
         c.maxPoolOracleDeviationBps = 10_000;
         curatedHook.setConfig(c);
+        _coverageRiskHeadroom();
     }
 
     function _hookInitCode() internal view virtual override returns (bytes memory) {
@@ -579,5 +580,35 @@ contract CuratedHookAfterSwapTest is AfterSwapTestBase {
     function test_afterSwap_insufficientGas_reverts() public {
         uint256 r = curatedHook.config().riskGas;
         _assertInsufficientGasThenOk(IHooks.afterSwap.selector, r, r);
+    }
+
+    // ================================================================== coverage-build headroom (regression)
+
+    /// @notice Regression (integrator, 2026-12-04): under `forge coverage` (unoptimized + instrumented) the mock
+    ///         recordSwap of the second swap below cost 84,044 > the fixture riskGas 65,000, so 15 afterSwap /
+    ///         transient / RiskEngine tests saw an unexpected RISK_FAILED alert; `forge test` passed. The fixture
+    ///         raises riskGas under coverage only (`_coverageRiskHeadroom`). Checks: setUp applied the right cap for
+    ///         this context; the forced cap keeps every other config field (slot C layout); and the failing
+    ///         sequence (unflagged ETH sell, then flagged ETH buy) records both swaps without RISK_FAILED.
+    function test_regression_coverageCaps_20261204() public {
+        uint256 expected = vm.isContext(VmSafe.ForgeContext.Coverage) ? COVERAGE_RISK_GAS : defaultHookConfig().riskGas;
+        assertEq(curatedHook.config().riskGas, expected, "setUp cap for this context");
+
+        _forceRiskGas(COVERAGE_RISK_GAS);
+        assertEq(curatedHook.config().riskGas, COVERAGE_RISK_GAS);
+        HookConfig memory c = curatedHook.config();
+        assertGt(
+            curatedHook.integratorMargin(c.oracleGas, c.triggerGas, c.riskGas),
+            curatedHook.MAX_INTEGRATOR_MARGIN(),
+            "setConfig could not accept this cap"
+        );
+
+        uint256 before = mockRisk.riskState().swapCount;
+        (Vm.Log[] memory logs,) = _swapLogs(true);
+        _assertNoAlert(logs, ALERT_RISK_FAILED);
+        mockTrigger.setMultiplier(2e18);
+        (logs,) = _swapLogs(false);
+        _assertNoAlert(logs, ALERT_RISK_FAILED);
+        assertEq(mockRisk.riskState().swapCount, before + 2, "both swaps recorded");
     }
 }

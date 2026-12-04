@@ -34,6 +34,7 @@ abstract contract RealRiskEngineBase is AfterSwapTestBase {
         c.riskGas = budgetHookConfig().riskGas;
         c.maxPoolOracleDeviationBps = 10_000;
         curatedHook.setConfig(c);
+        _coverageRiskHeadroom();
         _pushPosition(SEED_TICK_LOWER, SEED_TICK_UPPER, 0);
     }
 
