@@ -32,6 +32,7 @@ import {MockHedgeReporter} from "../../test/mocks/MockHedgeReporter.sol";
 import {V1_FLAGS} from "../../test/mocks/NoOpV1Hook.sol";
 import {GasBudget} from "../../test/utils/GasBudget.sol";
 import {HookMiner} from "../../test/utils/HookMiner.sol";
+import {DemoPriceOracle} from "./DemoPriceOracle.sol";
 import {DemoSwapAdapter} from "./DemoSwapAdapter.sol";
 
 /// @title DeployDemo — DEMO ONLY: deploys the full Curated Liquidity stack on the official v4 PoolManager
@@ -114,7 +115,7 @@ contract DeployDemo is Script {
         vm.startBroadcast(admin);
 
         d.usdc = new MockERC20("Demo USD Coin", "USDC", 6);
-        d.oracle = new PriceOracle(admin, signers, 2);
+        d.oracle = new DemoPriceOracle(admin, signers, 2); // A4 stand-in: heldSince() = 0
         d.trigger = new TimeWindowTrigger(admin, 12, 5, 2e18);
         d.engine = new RiskEngine(admin, 0.5e18, hookConfig().oracleAlertAge);
         d.hook = _deployHook(manager, admin, d);
