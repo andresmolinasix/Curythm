@@ -38,6 +38,7 @@ import {IStrategyManager} from "./interfaces/IStrategyManager.sol";
 import {ISwapAdapter} from "./interfaces/ISwapAdapter.sol";
 import {Roles} from "./interfaces/Roles.sol";
 import {LPMath} from "./libraries/LPMath.sol";
+import {StrategyState} from "./libraries/StrategyState.sol";
 
 /// @notice The held-update view approved in design/changes/A4-held-update.md.
 /// @dev TEMPORARY: replace with `IPriceOracle.heldSince()` after the A4 re-tag of `v1-frozen` (E1, integrator
@@ -163,11 +164,9 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     // ------------------------------------------------------------------ storage
 
-    address internal _vault;
-    Position internal _position;
-    RangeConfig internal _rangeConfig;
-    uint256 internal _idleEth;
-    uint256 internal _idleUsdc;
+    /// @dev All mutable state (vault, position, range config, idle balances), one struct shared with the feature
+    ///      libraries (design/changes/E2-size.md).
+    StrategyState internal _s;
 
     /// @dev Set for the duration of an unlock this contract started; `unlockCallback` requires it.
     bool internal transient _unlocking;
@@ -175,7 +174,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     // ------------------------------------------------------------------ modifiers
 
     modifier onlyVault() {
-        if (msg.sender != _vault) revert StrategyManager__NotVault(msg.sender);
+        if (msg.sender != _s.vault) revert StrategyManager__NotVault(msg.sender);
         _;
     }
 
@@ -196,7 +195,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
         usdc = usdc_;
         poolId = _key().toId();
         _checkRangeConfig(config);
-        _rangeConfig = config;
+        _s.rangeConfig = config;
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         emit RangeConfigSet(config);
     }
@@ -215,7 +214,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     /// @inheritdoc IStrategyManager
     function vault() external view returns (address) {
-        return _vault;
+        return _s.vault;
     }
 
     /// @inheritdoc IStrategyManager
@@ -226,12 +225,12 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     /// @inheritdoc IStrategyManager
     function activePosition() external view returns (Position memory) {
-        return _position;
+        return _s.position;
     }
 
     /// @inheritdoc IStrategyManager
     function rangeConfig() external view returns (RangeConfig memory) {
-        return _rangeConfig;
+        return _s.rangeConfig;
     }
 
     /// @inheritdoc IStrategyManager
@@ -263,12 +262,12 @@ contract StrategyManager is IStrategyManager, AccessControl {
 
     /// @inheritdoc IStrategyManager
     function idleUsdc() external view returns (uint256) {
-        return _idleUsdc;
+        return _s.idleUsdc;
     }
 
     /// @inheritdoc IStrategyManager
     function idleEth() external view returns (uint256) {
-        return _idleEth;
+        return _s.idleEth;
     }
 
     /// @inheritdoc IStrategyManager
@@ -299,7 +298,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @notice Fees the PoolManager owes the active position now (ETH wei, USDC 1e6), counted in `nav().positionValue`.
     ///         Equal to what the next add or remove collects. Contract-local view (not in IStrategyManager).
     function uncollectedFees() external view returns (uint256 fees0, uint256 fees1) {
-        return _uncollectedFees(_position);
+        return _uncollectedFees(_s.position);
     }
 
     /// @inheritdoc IStrategyManager
@@ -381,17 +380,17 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @inheritdoc IStrategyManager
     /// @dev The vault transfers the USDC first (sequences S5); this reverts if the unaccounted USDC balance is short.
     function onDeposit(uint256 assets) external onlyVault {
-        uint256 unaccounted = usdc.balanceOf(address(this)) - _idleUsdc;
+        uint256 unaccounted = usdc.balanceOf(address(this)) - _s.idleUsdc;
         if (assets > unaccounted) revert StrategyManager__DepositNotReceived(assets, unaccounted);
-        _idleUsdc += assets;
+        _s.idleUsdc += assets;
         emit DepositReceived(assets);
     }
 
     /// @inheritdoc IStrategyManager
     function payWithdrawal(address to, uint256 assets) external onlyVault {
-        uint256 available = _idleUsdc;
+        uint256 available = _s.idleUsdc;
         if (assets > available) revert StrategyManager__InsufficientIdleUsdc(assets, available);
-        _idleUsdc = available - assets;
+        _s.idleUsdc = available - assets;
         usdc.safeTransfer(to, assets);
         emit WithdrawalPaid(to, assets);
     }
@@ -425,9 +424,10 @@ contract StrategyManager is IStrategyManager, AccessControl {
     ///         reverts on a second call, on address(0) and on an address without code.
     // forge-lint: disable-next-line(missing-zero-check) — `vault_.code.length == 0` rejects address(0).
     function bindVault(address vault_) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        if (_vault != address(0)) revert StrategyManager__VaultAlreadyBound();
+        if (_s.vault != address(0)) revert StrategyManager__VaultAlreadyBound();
         if (vault_.code.length == 0) revert StrategyManager__ParameterOutOfBounds();
-        _vault = vault_;
+        // forge-lint: disable-next-line(missing-events-access-control) — VaultBound is emitted on the next line.
+        _s.vault = vault_;
         emit VaultBound(vault_);
     }
 
@@ -437,7 +437,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     ///      `maxPoolOracleDeviationBps` in [50, 500] (provisional until I3).
     function setRangeConfig(RangeConfig calldata config) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _checkRangeConfig(config);
-        _rangeConfig = config;
+        _s.rangeConfig = config;
         emit RangeConfigSet(config);
     }
 
@@ -489,14 +489,14 @@ contract StrategyManager is IStrategyManager, AccessControl {
     ///      position to the RiskEngine. The only add path: E2/E4/E7 call this.
     function _addLiquidity(int24 tickLower, int24 tickUpper, uint128 liquidity) internal returns (BalanceDelta delta) {
         if (liquidity == 0) revert StrategyManager__InvalidLiquidity(liquidity);
-        Position memory p = _position;
+        Position memory p = _s.position;
         if (
             tickLower >= tickUpper || tickLower < TickMath.MIN_TICK || tickUpper > TickMath.MAX_TICK
                 || (p.liquidity != 0 && (tickLower != p.tickLower || tickUpper != p.tickUpper))
         ) revert StrategyManager__InvalidRange(tickLower, tickUpper);
         OracleState memory o = _checkedOracle();
         _checkPoolOracleDeviation(o);
-        _position = Position({
+        _s.position = Position({
             tickLower: tickLower, tickUpper: tickUpper, liquidity: p.liquidity + liquidity, salt: POSITION_SALT
         }); // effects before the PoolManager interaction
         delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)));
@@ -506,7 +506,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @dev Removes `liquidity` from the active range into idle balances (principal plus collected fees). Not
     ///      guarded by the oracle: removals must always work (pull, exit). Pushes the new position to the RiskEngine.
     function _removeLiquidity(uint128 liquidity) internal returns (BalanceDelta delta) {
-        Position memory p = _position;
+        Position memory p = _s.position;
         if (liquidity == 0 || liquidity > p.liquidity) revert StrategyManager__InvalidLiquidity(liquidity);
         (int24 tickLower, int24 tickUpper) = (p.tickLower, p.tickUpper);
         p.liquidity -= liquidity;
@@ -515,7 +515,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
             p.tickUpper = 0;
             p.salt = bytes32(0);
         }
-        _position = p; // effects before the PoolManager interaction
+        _s.position = p; // effects before the PoolManager interaction
         delta = _modify(tickLower, tickUpper, -int256(uint256(liquidity)));
         _pushPosition();
     }
@@ -530,14 +530,17 @@ contract StrategyManager is IStrategyManager, AccessControl {
     function _resolveEth(int128 amount) internal {
         if (amount < 0) {
             uint256 owed = (-int256(amount)).toUint256();
-            uint256 available = _idleEth;
+            uint256 available = _s.idleEth;
             if (owed > available) revert StrategyManager__InsufficientIdleEth(owed, available);
-            // forge-lint: disable-next-line(missing-events-arithmetic) — RiskEngine.setPosition emits idle ETH.
-            _idleEth = available - owed;
+            // idleEth shares the struct with `vault` but isn't used for access control; RiskEngine.setPosition emits it.
+            // forge-lint: disable-next-line(missing-events-arithmetic, missing-events-access-control)
+            _s.idleEth = available - owed;
             poolManager.settle{value: owed}();
         } else if (amount > 0) {
             uint256 received = int256(amount).toUint256();
-            _idleEth += received;
+            _s.idleEth += received;
+            // Inside our own unlock (transient flag): only the PoolManager calls back, and later writes are other fields.
+            // forge-lint: disable-next-line(reentrancy-no-eth)
             poolManager.take(Currency.wrap(address(0)), address(this), received);
         }
     }
@@ -546,16 +549,16 @@ contract StrategyManager is IStrategyManager, AccessControl {
         Currency currency = Currency.wrap(address(usdc));
         if (amount < 0) {
             uint256 owed = (-int256(amount)).toUint256();
-            uint256 available = _idleUsdc;
+            uint256 available = _s.idleUsdc;
             if (owed > available) revert StrategyManager__InsufficientIdleUsdc(owed, available);
-            _idleUsdc = available - owed;
+            _s.idleUsdc = available - owed;
             poolManager.sync(currency);
             usdc.safeTransfer(address(poolManager), owed);
             // forge-lint: disable-next-line(unused-return) — the settled amount equals `owed`, transferred above.
             poolManager.settle();
         } else if (amount > 0) {
             uint256 received = int256(amount).toUint256();
-            _idleUsdc += received;
+            _s.idleUsdc += received;
             poolManager.take(currency, address(this), received);
         }
     }
@@ -563,7 +566,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     /// @dev RiskEngine.setPosition (only the StrategyManager), read from the hook so a timelock swap is followed.
     function _pushPosition() internal {
         IRiskEngine risk = _hook.riskEngine();
-        if (address(risk) != address(0)) risk.setPosition(_position, _idleEth);
+        if (address(risk) != address(0)) risk.setPosition(_s.position, _s.idleEth);
     }
 
     // ================================================================== internal: NAV and guards
@@ -591,7 +594,7 @@ contract StrategyManager is IStrategyManager, AccessControl {
     ///      1e18) if |P_pool − P_oracle| / P_oracle, in bps rounded up, exceeds `maxPoolOracleDeviationBps`.
     function _checkPoolOracleDeviation(OracleState memory o) internal view {
         (uint160 sqrtPool,,,) = poolManager.getSlot0(poolId);
-        uint256 bound = _rangeConfig.maxPoolOracleDeviationBps;
+        uint256 bound = _s.rangeConfig.maxPoolOracleDeviationBps;
         if (_deviationBps(sqrtPool, o.sqrtPriceX96) > bound) {
             revert StrategyManager__PoolOracleDeviation(LPMath.priceWadFromSqrtPriceX96(sqrtPool), o.price, bound);
         }
@@ -619,14 +622,14 @@ contract StrategyManager is IStrategyManager, AccessControl {
     ///      uncollected fees (`_uncollectedFees`), ETH valued at `price`. hedgeEquity, marginInTransit and accruedCosts
     ///      are 0 until E6.
     function _navAt(uint256 price, uint160 sqrtPriceX96) internal view returns (NavBreakdown memory b) {
-        Position memory p = _position;
+        Position memory p = _s.position;
         if (p.liquidity != 0) {
             (uint256 amount0, uint256 amount1) = LPMath.amountsRaw(sqrtPriceX96, p.tickLower, p.tickUpper, p.liquidity);
             (uint256 fees0, uint256 fees1) = _uncollectedFees(p);
             b.positionValue = Math.mulDiv(amount0 + fees0, price, ETH_VALUE_DIVISOR) + amount1 + fees1;
         }
-        b.idleUsdc = _idleUsdc;
-        b.idleEthValue = Math.mulDiv(_idleEth, price, ETH_VALUE_DIVISOR);
+        b.idleUsdc = _s.idleUsdc;
+        b.idleEthValue = Math.mulDiv(_s.idleEth, price, ETH_VALUE_DIVISOR);
         b.total = b.positionValue + b.idleUsdc + b.idleEthValue;
     }
 
