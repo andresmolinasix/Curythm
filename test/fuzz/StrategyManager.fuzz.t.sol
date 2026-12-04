@@ -4,6 +4,7 @@ pragma solidity 0.8.39;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 
 import {NavBreakdown, Position} from "../../src/interfaces/CuratedTypes.sol";
 import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
@@ -97,8 +98,8 @@ contract StrategyManagerFuzzTest is StrategyManagerFixtures {
         }
     }
 
-    /// @notice NAV ignores pool moves: after any swap that keeps the pool inside the bound NAV is unchanged; outside
-    ///         it, NAV reverts.
+    /// @notice NAV ignores pool moves: after any swap that keeps the pool inside the bound NAV changes only by the
+    ///         fees the swap paid the position (valued at the unchanged oracle price); outside it, NAV reverts.
     function testFuzz_nav_poolMovesDontChangeNav(bool zeroForOne, uint256 amount) public {
         addRange();
         uint256 n0 = sm.totalNav();
@@ -109,7 +110,35 @@ contract StrategyManagerFuzzTest is StrategyManagerFixtures {
             vm.expectPartialRevert(IStrategyManager.StrategyManager__PoolOracleDeviation.selector);
             sm.totalNav();
         } else {
-            assertEq(sm.totalNav(), n0);
+            (uint256 f0, uint256 f1) = sm.uncollectedFees();
+            assertApproxEqAbs(sm.totalNav(), n0 + f0 * oraclePrice() / 1e30 + f1, 1);
         }
+    }
+
+    /// @notice Regression (local fuzz, 2026-12-03, seed 0x4444, after fees joined NAV): a 334-unit USDC swap paid
+    ///         1 unit of fee, so NAV moved by exactly that fee; the old "NAV unchanged" expectation predates live fees.
+    function test_regression_navPoolMoveFee_20261203() public {
+        testFuzz_nav_poolMovesDontChangeNav(false, 334);
+    }
+
+    /// @notice Over any swap sequence: the live fee view equals what removal collects (≤ 1 wei per token), and NAV
+    ///         (oracle anchored on the pool) doesn't jump at collection.
+    function testFuzz_fees_matchCollectionOverSwapSequence(uint256 seed, uint8 n) public {
+        addRange();
+        n = uint8(bound(n, 1, 8));
+        for (uint256 i; i < n; ++i) {
+            uint256 r = uint256(keccak256(abi.encode(seed, i)));
+            bool zeroForOne = r & 1 == 0;
+            uint256 amount = zeroForOne ? bound(r >> 1, 1e9, 0.02 ether) : bound(r >> 1, 1, 60e6);
+            swap(i % 2 == 0 ? alice : bob, zeroForOne, -int256(amount));
+        }
+        (uint256 f0, uint256 f1) = sm.uncollectedFees();
+        anchorOracleToPool();
+        uint256 nBefore = sm.totalNav();
+        (uint256 p0, uint256 p1) = LPMath.amountsRaw(poolSqrtPrice(), RANGE_LOWER, RANGE_UPPER, RANGE_LIQUIDITY);
+        BalanceDelta d = sm.exposed_removeLiquidity(RANGE_LIQUIDITY);
+        assertApproxEqAbs(uint256(int256(d.amount0())) - p0, f0, 1, "ETH fees");
+        assertApproxEqAbs(uint256(int256(d.amount1())) - p1, f1, 1, "USDC fees");
+        assertApproxEqAbs(sm.totalNav(), nBefore, 2, "no jump at collection");
     }
 }
