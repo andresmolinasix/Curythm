@@ -34,7 +34,7 @@ export function LandingNav() {
         </nav>
 
         <Link
-          href="/app"
+          href="/vault"
           className="ml-auto inline-flex h-10 items-center rounded-xl bg-lavender px-5 text-sm font-medium text-graphite transition-colors hover:bg-lavender-soft"
         >
           Launch app

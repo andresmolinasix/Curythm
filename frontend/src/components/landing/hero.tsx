@@ -36,7 +36,7 @@ export function Hero() {
 
           <div className="rise mt-9 flex flex-wrap items-center gap-3 [animation-delay:180ms]">
             <Link
-              href="/app"
+              href="/vault"
               className="inline-flex h-12 items-center rounded-xl bg-lavender px-7 text-[0.9375rem] font-medium text-graphite transition-colors hover:bg-lavender-soft"
             >
               Launch app
