@@ -7,6 +7,7 @@ import { Button } from "@/components/ui";
 import { unichainSepolia } from "@/lib/protocol/chain";
 import { formatAddress, formatEth } from "@/lib/protocol/format";
 import { cn, errorMessage } from "@/lib/utils";
+import { METAMASK_EXTENSION_ID } from "@/lib/wagmi";
 
 function useClickOutside(onOutside: () => void) {
   const ref = useRef<HTMLDivElement>(null);
@@ -25,13 +26,28 @@ function useClickOutside(onOutside: () => void) {
   return ref;
 }
 
-/** Connect / switch network / account menu, used in the header and inline in forms. */
+type Step = "idle" | "account" | "network";
+
+class MissingMetaMaskError extends Error {
+  constructor() {
+    super("MetaMask isn't installed in this browser. Use Chrome, Brave, Firefox or Edge with the MetaMask extension.");
+  }
+}
+
+/**
+ * Connect / network / account menu, used in the header and inline in forms.
+ *
+ * "Connect wallet" is one click that ends on Unichain Sepolia: it asks
+ * MetaMask for the account, then (only if needed) adds the network and
+ * switches to it. Each request waits for the previous one, so MetaMask never
+ * has two prompts open at once.
+ */
 export function WalletControl({ className, block = false }: { className?: string; block?: boolean }) {
   const { address, isConnected, chainId } = useAccount();
   const connectors = useConnectors();
-  const { connect, isPending, error, variables } = useConnect();
+  const { connectAsync } = useConnect();
   const { disconnect } = useDisconnect();
-  const { switchChain, isPending: isSwitching } = useSwitchChain();
+  const { switchChainAsync } = useSwitchChain();
   const { data: balance } = useBalance({
     address,
     chainId: unichainSepolia.id,
@@ -40,90 +56,93 @@ export function WalletControl({ className, block = false }: { className?: string
 
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [step, setStep] = useState<Step>("idle");
+  const [failure, setFailure] = useState<unknown>(null);
   const ref = useClickOutside(() => setOpen(false));
 
-  // Wallets announced via EIP-6963 plus the generic connectors; drop duplicates by name
-  // and hide the generic "Injected" entry once a named browser wallet is present.
-  const options = connectors.filter(
-    (connector, index, all) => all.findIndex((c) => c.name === connector.name) === index,
-  );
-  const hasNamedInjected = options.some((c) => c.type === "injected" && c.id !== "injected");
-  const wallets = options.filter((c) => !(c.id === "injected" && hasNamedInjected));
+  /** Adds Unichain Sepolia to MetaMask if it's missing, then switches to it. */
+  const ensureNetwork = async () => {
+    setStep("network");
+    await switchChainAsync({ chainId: unichainSepolia.id });
+  };
+
+  const run = async (task: () => Promise<void>) => {
+    setFailure(null);
+    try {
+      await task();
+    } catch (err) {
+      console.error("[wallet]", err);
+      setFailure(err);
+    } finally {
+      setStep("idle");
+    }
+  };
+
+  const connectMetaMask = () =>
+    run(async () => {
+      const hasExtension = Boolean((window as { ethereum?: { isMetaMask?: boolean } }).ethereum?.isMetaMask);
+      const connector = connectors.find((c) => c.id === METAMASK_EXTENSION_ID);
+      if (!hasExtension || !connector) throw new MissingMetaMaskError();
+
+      setStep("account");
+      const result = await connectAsync({ connector });
+      if (result.chainId !== unichainSepolia.id) await ensureNetwork();
+    });
+
+  const busy = step !== "idle";
+  const busyLabel = !block
+    ? "Check MetaMask…"
+    : step === "account"
+      ? "Approve the connection in MetaMask…"
+      : "Approve Unichain Sepolia in MetaMask…";
+  const failureNote = failure ? (
+    <p
+      role="alert"
+      className={cn(
+        "text-xs leading-relaxed text-lapsed",
+        block ? "mt-2" : "absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-line-strong bg-raised p-3 shadow-2xl shadow-black/50",
+      )}
+    >
+      {errorMessage(failure)}
+      {failure instanceof MissingMetaMaskError ? (
+        <>
+          {" "}
+          <a href="https://metamask.io/download/" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+            Get MetaMask
+          </a>
+        </>
+      ) : null}
+    </p>
+  ) : null;
 
   if (!isConnected || !address) {
     return (
-      <div ref={ref} className={cn("relative", block && "w-full", className)}>
-        <Button
-          variant="primary"
-          size={block ? "lg" : "md"}
-          className={cn(block && "w-full")}
-          onClick={() => setOpen((v) => !v)}
-          disabled={isPending}
-          aria-expanded={open}
-          aria-haspopup="menu"
-        >
-          {isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Wallet className="size-4" />}
-          {isPending ? "Connecting…" : "Connect wallet"}
+      <div className={cn("relative", block && "w-full", className)}>
+        <Button variant="primary" size={block ? "lg" : "md"} className={cn(block && "w-full")} onClick={connectMetaMask} disabled={busy}>
+          {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Wallet className="size-4" />}
+          {busy ? busyLabel : "Connect wallet"}
         </Button>
-
-        {open ? (
-          <div
-            role="menu"
-            className={cn(
-              "absolute z-50 mt-2 w-64 rounded-xl border border-line-strong bg-raised p-1.5 shadow-2xl shadow-black/50",
-              block ? "left-0" : "right-0",
-            )}
-          >
-            {wallets.map((connector) => (
-              <button
-                key={connector.uid}
-                role="menuitem"
-                onClick={() => {
-                  connect({ connector, chainId: unichainSepolia.id });
-                  setOpen(false);
-                }}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-line"
-              >
-                {connector.icon ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={connector.icon} alt="" className="size-5 rounded" />
-                ) : (
-                  <Wallet className="size-5 text-muted" />
-                )}
-                {connector.id === "injected" ? "Browser wallet" : connector.name}
-                {isPending && variables?.connector === connector ? (
-                  <LoaderCircle className="ml-auto size-4 animate-spin text-muted" />
-                ) : null}
-              </button>
-            ))}
-            <a
-              href="https://metamask.io/download/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-1 block border-t border-line px-3 pb-1.5 pt-2.5 text-xs text-muted hover:text-text"
-            >
-              No wallet yet? Install MetaMask
-            </a>
-          </div>
-        ) : null}
-
-        {error ? <p className="mt-2 max-w-xs text-xs text-lapsed">{errorMessage(error)}</p> : null}
+        {failureNote}
       </div>
     );
   }
 
+  // Connected, but MetaMask is on another network (e.g. after switching in MetaMask, or on reload).
   if (chainId !== unichainSepolia.id) {
     return (
-      <Button
-        variant="warning"
-        size={block ? "lg" : "md"}
-        className={cn(block && "w-full", className)}
-        onClick={() => switchChain({ chainId: unichainSepolia.id })}
-        disabled={isSwitching}
-      >
-        {isSwitching ? <LoaderCircle className="size-4 animate-spin" /> : null}
-        {isSwitching ? "Switching…" : "Switch to Unichain Sepolia"}
-      </Button>
+      <div className={cn("relative", block && "w-full", className)}>
+        <Button
+          variant="warning"
+          size={block ? "lg" : "md"}
+          className={cn(block && "w-full")}
+          onClick={() => run(ensureNetwork)}
+          disabled={busy}
+        >
+          {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
+          {busy ? busyLabel : "Switch to Unichain Sepolia"}
+        </Button>
+        {failureNote}
+      </div>
     );
   }
 
@@ -136,10 +155,10 @@ export function WalletControl({ className, block = false }: { className?: string
         className="flex h-10 items-center gap-3 rounded-xl border border-line-strong bg-raised pl-3 pr-2.5 text-sm hover:border-accent/50"
       >
         <span className="live-dot size-2 rounded-full bg-active" aria-hidden />
-        <span className="tnum hidden font-mono text-xs text-muted sm:inline">
+        <span className="tnum hidden text-xs text-muted sm:inline">
           {balance ? `${formatEth(balance.value, 4)} ETH` : "—"}
         </span>
-        <span className="font-mono text-xs">{formatAddress(address)}</span>
+        <span className="tnum text-xs">{formatAddress(address)}</span>
         <ChevronDown className="size-4 text-muted" />
       </button>
 

@@ -1,14 +1,20 @@
 import { createConfig, http } from "wagmi";
-import { injected, metaMask } from "wagmi/connectors";
-import { BRAND } from "@/config/brand";
+import { injected } from "wagmi/connectors";
 import { unichainSepolia } from "@/lib/protocol/chain";
 
+/** Id of the only connector: the MetaMask browser extension. */
+export const METAMASK_EXTENSION_ID = "metaMask";
+
+/**
+ * MetaMask browser extension only (Chrome, Brave, Firefox, Edge), talking to
+ * it through its standard EIP-1193 provider. No SDK, no QR flow.
+ * Contract reads don't need a wallet: they go through the public RPC below.
+ */
 export const wagmiConfig = createConfig({
   chains: [unichainSepolia],
-  connectors: [
-    injected({ shimDisconnect: true }),
-    metaMask({ dappMetadata: { name: BRAND.name } }),
-  ],
+  connectors: [injected({ target: "metaMask", shimDisconnect: true })],
+  // Don't list every wallet the browser announces; this app works with MetaMask.
+  multiInjectedProviderDiscovery: false,
   transports: {
     [unichainSepolia.id]: http(),
   },
