@@ -57,7 +57,8 @@ if [ -n "$FE" ]; then
     echo "# Anvil fork of Unichain Sepolia (chain id 1301): throwaway fork-only keys"
     cat "$OUT/frontend.env"
     echo "NEXT_PUBLIC_CURATED_STATE_VIEW=0xc199F1072a74D4e905ABa1A84d9a45E2546B6222"
-    echo "NEXT_PUBLIC_UNICHAIN_SEPOLIA_RPC_URL=$R"
+    # "localhost" rather than 127.0.0.1: MetaMask refuses a new network whose RPC URL another network already uses.
+    echo "NEXT_PUBLIC_UNICHAIN_SEPOLIA_RPC_URL=${R/127.0.0.1/localhost}"
     echo "NEXT_PUBLIC_CHAIN_ID=$(cast chain-id --rpc-url $R)"
     echo "OPERATOR_ENABLED=1"
     echo "OPERATOR_RPC_URL=$R"
