@@ -27,7 +27,7 @@ contract StrategyManagerHarness is StrategyManager {
 
     /// @notice Credit native ETH to idle (E1 has no ETH entry; E7 buys it with an external swap).
     function exposed_fundEth() external payable {
-        _idleEth += msg.value;
+        _s.idleEth += msg.value;
     }
 
     function exposed_navAt(uint256 price, uint160 sqrtPriceX96) external view returns (NavBreakdown memory) {
@@ -40,8 +40,8 @@ contract StrategyManagerHarness is StrategyManager {
 
     /// @notice Overwrite the position and idle balances (NAV fuzzing without a pool).
     function exposed_setState(Position calldata p, uint256 idleEth_, uint256 idleUsdc_) external {
-        _position = p;
-        _idleEth = idleEth_;
-        _idleUsdc = idleUsdc_;
+        _s.position = p;
+        _s.idleEth = idleEth_;
+        _s.idleUsdc = idleUsdc_;
     }
 }
