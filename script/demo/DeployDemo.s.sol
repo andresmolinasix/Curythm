@@ -19,7 +19,7 @@ import {PriceOracle} from "../../src/PriceOracle.sol";
 import {RiskEngine} from "../../src/RiskEngine.sol";
 import {StrategyManager} from "../../src/StrategyManager.sol";
 import {TimeWindowTrigger} from "../../src/TimeWindowTrigger.sol";
-import {HookConfig, LastMove, PriceUpdate, RECENTRE_METHOD_A, RangeConfig} from "../../src/interfaces/CuratedTypes.sol";
+import {HookConfig, RECENTRE_METHOD_A, RangeConfig} from "../../src/interfaces/CuratedTypes.sol";
 import {ICuratedHook} from "../../src/interfaces/ICuratedHook.sol";
 import {IPriceOracle} from "../../src/interfaces/IPriceOracle.sol";
 import {IRiskEngine} from "../../src/interfaces/IRiskEngine.sol";
@@ -27,7 +27,6 @@ import {IStrategyManager} from "../../src/interfaces/IStrategyManager.sol";
 import {ISwapAdapter} from "../../src/interfaces/ISwapAdapter.sol";
 import {IToxicityTrigger} from "../../src/interfaces/IToxicityTrigger.sol";
 import {Roles} from "../../src/interfaces/Roles.sol";
-import {LPMath} from "../../src/libraries/LPMath.sol";
 
 import {MockHedgeReporter} from "../../test/mocks/MockHedgeReporter.sol";
 import {V1_FLAGS} from "../../test/mocks/NoOpV1Hook.sol";
@@ -40,11 +39,10 @@ import {DemoSwapAdapter} from "./DemoSwapAdapter.sol";
 ///         test USDC, PriceOracle (2 of 3 signers), TimeWindowTrigger (W 12 s, > 5 bps, k 2.0), RiskEngine, the
 ///         CuratedHook at a mined CREATE2 address, StrategyManager, CuratedVault, the simulated swap venue
 ///         (DemoSwapAdapter, oracle price − 5 bps), MockHedgeReporter and a PoolSwapTest router. Initializes the
-///         pool and pushes the first signed price. Prints the frontend env lines.
+///         pool; push the first signed price with PushPrice.s.sol right after. Prints the frontend env lines.
 ///
 ///         Env: DEMO_ADMIN (broadcaster and admin of every contract), DEMO_KEEPER (keeper + demo trader),
-///         ORACLE_SIGNER_KEY_A/B/C (throwaway signer keys: their addresses are registered, two of them sign the first
-///         price). Optional: POOL_MANAGER (default: Unichain Sepolia), START_TICK (default −195,600 ≈ 3,203.50
+///         ORACLE_SIGNER_KEY_A/B/C (throwaway signer keys: only their addresses are registered here). Optional: POOL_MANAGER (default: Unichain Sepolia), START_TICK (default −195,600 ≈ 3,203.50
 ///         USDC/ETH), ADAPTER_ETH (default 0.3 ether), KEEPER_ETH (default 0.1 ether).
 ///
 ///         Rehearse:  anvil --fork-url https://sepolia.unichain.org --chain-id 1301, then
@@ -135,8 +133,9 @@ contract DeployDemo is Script {
         d.sm.setSwapAdapter(ISwapAdapter(address(d.adapter)));
         d.sm.grantRole(Roles.KEEPER_ROLE, keeper);
 
-        // Pool at the start price, and the first signed price at the same level.
-        uint160 sqrtP = TickMath.getSqrtPriceAtTick(startTick);
+        // Pool at the start price. The first signed price is pushed separately (PushPrice.s.sol) right before it is
+        // sent: a signature made during this script's simulation can be older than maxUpdateAge (60 s) by the time
+        // the ~20 deploy transactions ahead of it are mined.
         manager.initialize(
             PoolKey({
                 currency0: Currency.wrap(address(0)),
@@ -145,15 +144,8 @@ contract DeployDemo is Script {
                 tickSpacing: TICK_SPACING,
                 hooks: IHooks(address(d.hook))
             }),
-            sqrtP
+            TickMath.getSqrtPriceAtTick(startTick)
         );
-        PriceUpdate memory u = PriceUpdate({
-            price: LPMath.priceWadFromSqrtPriceX96(sqrtP),
-            sqrtPriceX96: sqrtP,
-            timestamp: block.timestamp,
-            lastMove: LastMove(0, 0, 0)
-        });
-        d.oracle.update(u, _sign(d.oracle, u, keys));
 
         // Inventory: the venue holds ETH and USDC; the keeper (also the demo trader) gets gas ETH and test USDC.
         (bool ok,) = address(d.adapter).call{value: adapterEth}("");
@@ -186,25 +178,6 @@ contract DeployDemo is Script {
         (bool ok,) = CREATE2_FACTORY.call(abi.encodePacked(salt, initCode));
         require(ok && predicted.code.length != 0, "DeployDemo: hook deployment failed");
         return CuratedHook(predicted);
-    }
-
-    /// @dev The two signers with the lowest addresses sign, sorted by address (PriceOracle quorum 2).
-    function _sign(PriceOracle oracle, PriceUpdate memory u, uint256[3] memory keys)
-        internal
-        view
-        returns (bytes[] memory sigs)
-    {
-        bytes32 digest = oracle.hashUpdate(u);
-        for (uint256 i; i < 3; ++i) {
-            for (uint256 j = i + 1; j < 3; ++j) {
-                if (vm.addr(keys[j]) < vm.addr(keys[i])) (keys[i], keys[j]) = (keys[j], keys[i]);
-            }
-        }
-        sigs = new bytes[](2);
-        for (uint256 i; i < 2; ++i) {
-            (uint8 v, bytes32 r, bytes32 s) = vm.sign(keys[i], digest);
-            sigs[i] = abi.encodePacked(r, s, v);
-        }
     }
 
     function _print(Deployed memory d, address admin, address keeper, address[] memory signers) internal pure {
