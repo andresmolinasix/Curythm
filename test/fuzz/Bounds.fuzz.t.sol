@@ -273,8 +273,9 @@ contract BoundsFuzzTest is GovernanceFixtures {
     }
 
     /// @notice The checks on main: minFee ≤ baseFee ≤ maxFee ≤ 1,000,000, k ∈ [1e18, 2e18], oracleAlertAge <
-    ///         maxOracleAge. Gas caps fixed at the budget caps and maxOracleAge ≤ 900 s, so every "valid" case stays
-    ///         valid under D5's added bounds.
+    ///         maxOracleAge. Gas caps fixed at the budget caps and maxOracleAge ≤ 900 s, and baseFee pinned to the
+    ///         deployed value (D5 makes it immutable), so every "valid" case stays valid under D5's added bounds.
+    ///         `baseFee` is kept as an argument so recorded counterexamples replay with the same argument list.
     function testFuzz_boundsEnforced_hook_setConfig(
         uint24 baseFee,
         uint24 minFee,
@@ -284,8 +285,9 @@ contract BoundsFuzzTest is GovernanceFixtures {
         uint256 maxAge
     ) public {
         HookConfig memory c = budgetHookConfig();
-        c.baseFee = uint24(bound(baseFee, 0, 1_100_000));
-        c.minFee = uint24(bound(minFee, 0, 1_100_000));
+        baseFee; // pinned: D5 makes baseFee immutable (regression 2026-12-03)
+        c.baseFee = curatedHook.config().baseFee;
+        c.minFee = uint24(bound(minFee, 0, 2 * uint256(c.baseFee)));
         c.maxFee = uint24(bound(maxFee, 0, 1_100_000));
         c.maxMultiplierWad = bound(k, 0, 4 * WAD);
         c.oracleAlertAge = bound(alertAge, 0, 900);
@@ -300,6 +302,32 @@ contract BoundsFuzzTest is GovernanceFixtures {
             abi.encodeWithSelector(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector)
         );
         assertEq(abi.encode(curatedHook.config()), abi.encode(ok ? c : before));
+    }
+
+    /// @notice Regression (lane D, 2026-12-03): the D5 counterexample args=[0, 0, 0, k, 0, 1] counted
+    ///         min = base = max = 0 as valid. With baseFee pinned it is base 3000 > max 0: invalid, both on main and
+    ///         after D5.
+    function test_regression_setConfig_counterexample_20261203() public {
+        testFuzz_boundsEnforced_hook_setConfig(0, 0, 0, 1.5e18, 0, 1);
+    }
+
+    /// @notice Regression (lane D, 2026-12-03): after D5 a setConfig that changes baseFee reverts
+    ///         CuratedHook__ParameterOutOfBounds even when min ≤ base ≤ max holds. On main baseFee is still settable,
+    ///         so this is tagged post-D5 and SKIPPED until D5 merges (F2b removes the skip).
+    function test_regression_setConfig_baseFeeImmutable_20261203() public {
+        vm.skip(true);
+        HookConfig memory c = budgetHookConfig();
+        HookConfig memory before = curatedHook.config();
+        c.baseFee = before.baseFee + 1;
+        c.minFee = 0;
+        c.maxFee = 1_000_000;
+        _check(
+            address(curatedHook),
+            abi.encodeCall(ICuratedHook.setConfig, (c)),
+            false,
+            abi.encodeWithSelector(ICuratedHook.CuratedHook__ParameterOutOfBounds.selector)
+        );
+        assertEq(abi.encode(curatedHook.config()), abi.encode(before));
     }
 
     // ================================================================== helper
