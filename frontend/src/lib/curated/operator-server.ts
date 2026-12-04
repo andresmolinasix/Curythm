@@ -205,8 +205,11 @@ export async function pushPrice(mode: PushMode, customBps?: number) {
   }
   if (price === 0n) throw new OperatorError(409, "Computed price is zero.");
 
+  // Anvil's clock moves only when it mines and can lag the wall clock: mine, then stamp with the chain's own time.
+  const anvil = ctx.chain.id === 31337;
+  if (anvil) await ctx.client.request({ method: "evm_mine" } as never);
   const block = await ctx.client.getBlock();
-  let ts = nowS() - 1n;
+  let ts = anvil ? block.timestamp : nowS() - 1n;
   if (block.timestamp > ts) ts = block.timestamp;
   if (prev.timestamp + 1n > ts) ts = prev.timestamp + 1n;
 
