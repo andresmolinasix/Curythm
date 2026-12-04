@@ -22,7 +22,9 @@ import {Roles} from "../../src/interfaces/Roles.sol";
 
 import {MockSwapAdapter} from "../mocks/MockSwapAdapter.sol";
 import {StrategyManagerFixtures} from "../utils/StrategyManagerFixtures.sol";
-import {LaxSwapAdapter} from "../utils/TestSwapAdapters.sol";
+import {LaxSwapAdapter, ReentrantSwapAdapter, ReentrantVaultStub} from "../utils/TestSwapAdapters.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 
 /// @notice E2 base: pool and oracle at 3,750; a position on a 3,500–4,000 band (the BACKLOG case); swap adapter and
 ///         keeper wired. The idle balances left after the add are the "buffer" that a re-centre must not touch.
@@ -483,5 +485,73 @@ contract StrategyManagerEdgeDwellTest is RecentreBase {
         vm.warp(vm.getBlockTimestamp() + 361);
         vm.expectRevert(IStrategyManager.StrategyManager__OracleStale.selector);
         sm.pokeEdge();
+    }
+}
+
+/// @notice A malicious swap adapter re-enters during `adapter.swap` (Slither reentrancy-balance, integrator CHANGES
+///         E2 item 3): through the vault into `onDeposit` (the double-count path: a deposit inside the swap would be
+///         counted by `onDeposit` and again in the swap's balance difference) and `payWithdrawal`, and straight back
+///         into `recentre`. Each reverts on the shared nonReentrant lock, the whole re-centre reverts, and the idle
+///         books still equal the real balances.
+contract StrategyManagerReentrancyTest is RecentreBase {
+    ReentrantSwapAdapter internal evil;
+    ReentrantVaultStub internal reentrantVault;
+
+    function setUp() public {
+        _setUpBand();
+        // Swap the fixture's VaultStub code for a vault with deposit/withdraw (same address, so still bound).
+        reentrantVault = new ReentrantVaultStub(address(sm), IERC20(address(usdc)));
+        vm.etch(smVault, address(reentrantVault).code);
+        evil = new ReentrantSwapAdapter();
+        vm.deal(address(evil), 100_000 ether);
+        usdc.mint(address(evil), 1_000_000_000e6);
+        evil.approveToken(address(usdc), smVault);
+        sm.setSwapAdapter(ISwapAdapter(address(evil)));
+        _crashTo1670();
+        evil.setRate(address(0), address(usdc), 1670e18 / 1e12);
+        evil.setRate(address(usdc), address(0), uint256(1e48) / 1670e18);
+    }
+
+    function _assertBooksMatchBalances() internal view {
+        assertEq(sm.idleEth(), address(sm).balance, "idle ETH == balance");
+        assertEq(sm.idleUsdc(), usdc.balanceOf(address(sm)), "idle USDC == balance");
+    }
+
+    function test_reentrancy_adapterDepositsThroughVault_reverts() public {
+        evil.setReentry(smVault, abi.encodeWithSignature("deposit(uint256)", 500_000e6));
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        _recentre();
+        _assertBooksMatchBalances();
+    }
+
+    function test_reentrancy_adapterWithdrawsThroughVault_reverts() public {
+        evil.setReentry(smVault, abi.encodeWithSignature("withdraw(uint256)", 1e6));
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        _recentre();
+        _assertBooksMatchBalances();
+    }
+
+    function test_reentrancy_adapterReentersRecentre_reverts() public {
+        evil.setReentry(address(sm), abi.encodeCall(IStrategyManager.recentre, (_params())));
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        _recentre();
+        _assertBooksMatchBalances();
+    }
+
+    /// @notice Control: the same adapter with no re-entry completes, and the books match the balances.
+    function test_reentrancy_controlWithoutReentry_succeeds() public {
+        _recentre();
+        assertGt(sm.activePosition().liquidity, 0);
+        _assertBooksMatchBalances();
+    }
+
+    /// @notice Outside a keeper call the vault paths are unaffected by the lock.
+    function test_reentrancy_vaultPathsWorkOutsideKeeperCalls() public {
+        vm.startPrank(alice);
+        usdc.approve(smVault, 1_000e6);
+        ReentrantVaultStub(smVault).deposit(1_000e6);
+        ReentrantVaultStub(smVault).withdraw(400e6);
+        vm.stopPrank();
+        _assertBooksMatchBalances();
     }
 }

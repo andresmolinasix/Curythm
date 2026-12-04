@@ -488,7 +488,10 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
 
     /// @inheritdoc IStrategyManager
     /// @dev The vault transfers the USDC first (sequences S5); this reverts if the unaccounted USDC balance is short.
-    function onDeposit(uint256 assets) external onlyVault {
+    ///      `nonReentrant` (shared lock with the keeper paths): a deposit routed through the vault while a keeper swap is
+    ///      in flight (e.g. by a malicious swap adapter) would otherwise be counted twice, once here and once in the
+    ///      swap's balance difference.
+    function onDeposit(uint256 assets) external nonReentrant onlyVault {
         uint256 unaccounted = usdc.balanceOf(address(this)) - _s.idleUsdc;
         if (assets > unaccounted) revert StrategyManager__DepositNotReceived(assets, unaccounted);
         _s.idleUsdc += assets;
@@ -496,7 +499,8 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
     }
 
     /// @inheritdoc IStrategyManager
-    function payWithdrawal(address to, uint256 assets) external onlyVault {
+    /// @dev `nonReentrant`: no withdrawal can be paid from inside a keeper swap (balance-difference measurement).
+    function payWithdrawal(address to, uint256 assets) external nonReentrant onlyVault {
         uint256 available = _s.idleUsdc;
         if (assets > available) revert StrategyManager__InsufficientIdleUsdc(assets, available);
         _s.idleUsdc = available - assets;
@@ -528,8 +532,11 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
             ""
         );
         // forge-lint: disable-next-line(uninitialized-local) — swapDelta is zero unless a reprice ran.
-        _resolveEth(delta.amount0() + swapDelta.amount0());
-        _resolveUsdc(delta.amount1() + swapDelta.amount1());
+        int128 net0 = delta.amount0() + swapDelta.amount0();
+        int128 net1 = delta.amount1() + swapDelta.amount1();
+        // Effects before interactions: both idle balances are booked before any settle / take.
+        _bookIdle(net0, net1);
+        _settleOrTake(net0, net1);
         return abi.encode(delta);
     }
 
@@ -643,6 +650,9 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
             _s.position.liquidity != 0 || tickLower >= tickUpper || tickLower < TickMath.MIN_TICK
                 || tickUpper > TickMath.MAX_TICK
         ) revert StrategyManager__InvalidRange(tickLower, tickUpper);
+        // Written after recentre's earlier remove / swap calls (recentre is nonReentrant and KEEPER_ROLE; the vault
+        // entry points share the lock) and before this add's own PoolManager call (effects before the interaction).
+        // slither-disable-next-line reentrancy-no-eth
         _s.position = Position({tickLower: tickLower, tickUpper: tickUpper, liquidity: liquidity, salt: POSITION_SALT});
         delta = _modify(tickLower, tickUpper, int256(uint256(liquidity)), o.sqrtPriceX96.toUint160());
         _checkPoolOracleDeviation(o);
@@ -693,39 +703,51 @@ contract StrategyManager is IStrategyManager, AccessControl, ReentrancyGuardTran
             StrategyMath.targetRangeAt(sqrtP, _s.rangeConfig.widthBelowBps, _s.rangeConfig.widthAboveBps, TICK_SPACING);
     }
 
-    function _resolveEth(int128 amount) internal {
-        if (amount < 0) {
-            uint256 owed = (-int256(amount)).toUint256();
-            uint256 available = _s.idleEth;
-            if (owed > available) revert StrategyManager__InsufficientIdleEth(owed, available);
-            // idleEth shares the struct with `vault` but isn't used for access control; RiskEngine.setPosition emits it.
-            // forge-lint: disable-next-line(missing-events-arithmetic, missing-events-access-control)
-            _s.idleEth = available - owed;
-            poolManager.settle{value: owed}();
-        } else if (amount > 0) {
-            uint256 received = int256(amount).toUint256();
-            _s.idleEth += received;
-            // Inside our own unlock (transient flag): only the PoolManager calls back, and later writes are other fields.
-            // forge-lint: disable-next-line(reentrancy-no-eth)
-            poolManager.take(Currency.wrap(address(0)), address(this), received);
+    /// @dev Books the unlock's net deltas into the idle balances (ETH = currency0, USDC = currency1): owed amounts come
+    ///      out of idle (reverting `InsufficientIdle*` when short), received amounts go in. Runs before any settle /
+    ///      take, so no ETH or token leaves before the books are final. The calls before it are the PoolManager's own
+    ///      `swap` (reprice) and `modifyLiquidity` inside the unlock this contract started (`_unlocking`); their only
+    ///      callee outside the PoolManager is the CuratedHook (registered, immutable), and the vault entry points are
+    ///      `nonReentrant` with the keeper paths.
+    function _bookIdle(int128 net0, int128 net1) internal {
+        uint256 idleEth_ = _s.idleEth;
+        uint256 idleUsdc_ = _s.idleUsdc;
+        if (net0 < 0) {
+            uint256 owed = (-int256(net0)).toUint256();
+            if (owed > idleEth_) revert StrategyManager__InsufficientIdleEth(owed, idleEth_);
+            idleEth_ -= owed;
+        } else {
+            idleEth_ += int256(net0).toUint256();
         }
+        if (net1 < 0) {
+            uint256 owed = (-int256(net1)).toUint256();
+            if (owed > idleUsdc_) revert StrategyManager__InsufficientIdleUsdc(owed, idleUsdc_);
+            idleUsdc_ -= owed;
+        } else {
+            idleUsdc_ += int256(net1).toUint256();
+        }
+        // idleEth shares the struct with `vault` but isn't used for access control; RiskEngine.setPosition reports it.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        _s.idleEth = idleEth_;
+        _s.idleUsdc = idleUsdc_;
     }
 
-    function _resolveUsdc(int128 amount) internal {
+    /// @dev Pays what the unlock owes and takes what it is owed, after `_bookIdle`. Interactions only.
+    function _settleOrTake(int128 net0, int128 net1) internal {
+        if (net0 < 0) {
+            poolManager.settle{value: (-int256(net0)).toUint256()}();
+        } else if (net0 > 0) {
+            poolManager.take(Currency.wrap(address(0)), address(this), int256(net0).toUint256());
+        }
         Currency currency = Currency.wrap(address(usdc));
-        if (amount < 0) {
-            uint256 owed = (-int256(amount)).toUint256();
-            uint256 available = _s.idleUsdc;
-            if (owed > available) revert StrategyManager__InsufficientIdleUsdc(owed, available);
-            _s.idleUsdc = available - owed;
+        if (net1 < 0) {
+            uint256 owed = (-int256(net1)).toUint256();
             poolManager.sync(currency);
             usdc.safeTransfer(address(poolManager), owed);
             // forge-lint: disable-next-line(unused-return) — the settled amount equals `owed`, transferred above.
             poolManager.settle();
-        } else if (amount > 0) {
-            uint256 received = int256(amount).toUint256();
-            _s.idleUsdc += received;
-            poolManager.take(currency, address(this), received);
+        } else if (net1 > 0) {
+            poolManager.take(currency, address(this), int256(net1).toUint256());
         }
     }
 

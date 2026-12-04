@@ -146,6 +146,11 @@ library RecentreLib {
 
     // ------------------------------------------------------------------ private
 
+    // The adapter is untrusted, so the output is the USDC balance difference around the call. Re-entry can't move that
+    // balance into the measurement: recentre (the caller), onDeposit and payWithdrawal share one nonReentrant lock,
+    // and unlockCallback only runs inside an unlock this contract started (`_unlocking` is false during the swap).
+    // The adapter itself can only add USDC (its own funds), never take any; minOut is checked on the difference.
+    // slither-disable-start reentrancy-balance
     function _swapEthForUsdc(StrategyState storage s, IERC20 usdc, uint256 amountIn, uint256 minOut, bytes calldata d)
         private
         returns (uint256 out)
@@ -162,6 +167,7 @@ library RecentreLib {
         if (out < minOut) revert IStrategyManager.StrategyManager__SlippageExceeded(out, minOut);
         s.idleUsdc += out;
     }
+    // slither-disable-end reentrancy-balance
 
     function _swapUsdcForEth(StrategyState storage s, IERC20 usdc, uint256 amountIn, uint256 minOut, bytes calldata d)
         private

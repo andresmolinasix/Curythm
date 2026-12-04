@@ -63,7 +63,7 @@ Decision (integrator ANSWER, 2026-12-03): **A**. B was not chosen, so no interfa
 
 | Contract | Runtime |
 |---|---|
-| StrategyManager (E1 + full E2) | 20,071 B (budget 23,500; EIP-170 margin 4,505) |
+| StrategyManager (E1 + full E2, incl. the CHANGES reentrancy fix) | 20,210 B (budget 23,500; EIP-170 margin 4,366) |
 | RecentreLib (linked; links StrategyMath) | 7,175 B |
 | StrategyMath (linked) | 7,721 B |
 
