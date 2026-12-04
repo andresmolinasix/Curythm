@@ -7,6 +7,8 @@
 * ``fixture``: a sub-day window from an aligned bar fixture (``test/fixtures/g1/ci_hour_bars.csv.gz``) and a swap
   file: the committed CI-hour replay fixture.
 * ``merge``: merge per-process manifests into ``manifest.json``.
+* ``chunk``: split an existing ``events-<day>.jsonl.gz`` into plain-JSON chunks for the Forge replay (H2). The chunks
+  are a pure function of the events file, so a committed events file regenerates them byte for byte.
 
 Paths: ``--out`` (or ``REPLAY_OUT``), ``--swaps`` (or ``REPLAY_SWAPS``), ``--binance-raw`` (or ``REPLAY_BINANCE_RAW``).
 Sources are opened read-only. Full-history output belongs outside the repo.
@@ -24,6 +26,7 @@ from keepers.oracle_updater.source import FixtureSource
 
 from . import manifest as mf
 from .pipeline import Config, export
+from .writer import read_day, write_chunks
 
 
 def _env_default(name: str):
@@ -150,6 +153,18 @@ def cmd_fixture(a) -> int:
     return 0
 
 
+def cmd_chunk(a) -> int:
+    name = os.path.basename(a.events)
+    if not (name.startswith("events-") and name.endswith(".jsonl.gz")):
+        raise SystemExit(f"{a.events}: expected events-<day>.jsonl.gz")
+    day = name[len("events-") : -len(".jsonl.gz")]
+    os.makedirs(a.out, exist_ok=True)
+    infos = write_chunks(read_day(a.events), a.out, day, a.json_chunk)
+    for i in infos:
+        print(f"{i.path} {i.bytes} {i.sha256}")
+    return 0
+
+
 def cmd_merge(a) -> int:
     paths = sorted(glob.glob(os.path.join(a.out, "manifest-*_*.json")))
     merged = mf.merge([mf.load(p) for p in paths])
@@ -185,6 +200,12 @@ def main(argv=None) -> int:
     f.add_argument("--start-ts", type=int, required=True)
     f.add_argument("--end-ts", type=int, required=True)
     f.set_defaults(fn=cmd_fixture)
+
+    c = sub.add_parser("chunk", help="plain-JSON chunks from an existing events-<day>.jsonl.gz")
+    c.add_argument("--events", required=True)
+    c.add_argument("--out", required=True)
+    c.add_argument("--json-chunk", type=int, required=True)
+    c.set_defaults(fn=cmd_chunk)
 
     m = sub.add_parser("merge", help="merge manifest-*_*.json in --out into manifest.json")
     m.add_argument("--out", default=_env_default("REPLAY_OUT"), required=_env_default("REPLAY_OUT") is None)

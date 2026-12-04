@@ -1,0 +1,129 @@
+{
+  "block_time": {
+    "segments": [
+      {
+        "first_day": "2026-09-22",
+        "offset_ms": 1686789347000,
+        "period_ms": 2000
+      }
+    ],
+    "switches": []
+  },
+  "chained_processes": true,
+  "days": [
+    {
+      "bars": 86400,
+      "block_time": {
+        "segments": [
+          {
+            "end_block": null,
+            "first_seen_block": 51623012,
+            "last_seen_block": 51666009,
+            "offset_ms": 1686789347000,
+            "period_ms": 2000,
+            "start_block": 51623012,
+            "switch_block_derived": false,
+            "uncertain_from_block": null,
+            "uncertain_to_block": null
+          }
+        ],
+        "updates_in_uncertain_window": 0
+      },
+      "clamped_alerts": 0,
+      "day": "2026-09-22",
+      "events": {
+        "oracleUpdate": 725,
+        "swap": 965,
+        "total": 1690
+      },
+      "gaps": {
+        "by_length": {
+          "1": 0,
+          "2-5": 0,
+          "6-60": 0,
+          ">60": 0
+        },
+        "missing_seconds": 0,
+        "outages": [],
+        "runs": 0
+      },
+      "moves": 174,
+      "outputs": {
+        "chunks": [],
+        "events": {
+          "bytes": 116287,
+          "path": "events-2026-09-22.jsonl.gz",
+          "sha256": "e971c511f449ca5f28e09542c818e68dc21399277f64bed6c5ac6a76bdbdff18"
+        }
+      },
+      "push_reasons": {
+        "deviation": 460,
+        "first": 1,
+        "fresh": 0,
+        "heartbeat": 90,
+        "signal": 174
+      },
+      "saturday": false,
+      "state_in": null,
+      "state_out": {
+        "bytes": 3365,
+        "path": "state-after-2026-09-22.json",
+        "sha256": "241319c33d3ef3f2a898cdaad104cfa23488fb1d67311c5fa6841099ad966e4c"
+      },
+      "swaps_scan": {
+        "bytes_scanned": 6479697,
+        "distinct_bytes_new": 6479697,
+        "file_bytes": 14356983
+      },
+      "unmatched_seconds": 0,
+      "updates_carried_in": 0,
+      "updates_carried_out": 0,
+      "weekday": "Tuesday"
+    }
+  ],
+  "format_version": 1,
+  "pool": "base_030",
+  "settings": {
+    "deviation_bps": 10.0,
+    "heartbeat_s": 300,
+    "keep_fresh_s": 0,
+    "latency_s": 1,
+    "move_bps": 5.0,
+    "pool": "base_030",
+    "tie_resolved": "swaps-first",
+    "tie_rule": "auto"
+  },
+  "sources": [
+    {
+      "bytes": 2543850,
+      "path": "ETHUSDT-1s-2026-09-21.zip",
+      "role": "binance_ethusdt",
+      "sha256": "69fe045bfc258e35f97f5b11109680f5ddb451c99ab3d23495b94ba9ee7f9af1"
+    },
+    {
+      "bytes": 2305339,
+      "path": "ETHUSDT-1s-2026-09-22.zip",
+      "role": "binance_ethusdt",
+      "sha256": "d86e6236271985c9698aae5f9c58d92fcb91cb5f92dda87b347d1aecac59704a"
+    },
+    {
+      "bytes": 2266426,
+      "path": "USDCUSDT-1s-2026-09-21.zip",
+      "role": "binance_usdcusdt",
+      "sha256": "4593e174dc34012772429855483a1cbec42e6a5be41e269901e95356d27ef233"
+    },
+    {
+      "bytes": 2179630,
+      "path": "USDCUSDT-1s-2026-09-22.zip",
+      "role": "binance_usdcusdt",
+      "sha256": "6f3038f4771f288fb19cbab2fd476470aaa9090136e071a93b862759b6f811f6"
+    },
+    {
+      "bytes": 14356983,
+      "path": "swaps_eth_usdc_030_base_v4.parquet",
+      "role": "swaps",
+      "sha256": "950bba866e1d1f2c458ec881a7757491037cff6c4985b5d6ef40ce3acbb5dd09"
+    }
+  ],
+  "sources_note": "Source paths reduced to file names; the files are local (not in the repo). See README.md."
+}
