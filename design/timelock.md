@@ -70,7 +70,7 @@ unless noted.
 | Proposer grants itself or a stranger EXECUTOR / a second admin on a target | the grant is itself a delayed op, visible for the whole delay; RoleMatrix and the monitor (G4) see the RoleGranted | `test_proposer_cannotSelfEscalateFaster`, `test_roleGrantOnTarget_isDelayed`, `test_regression_delayedAdminGrant_thenDirectCall_20261203` |
 | Executed op with an out-of-range value | every setter checks its bounds; the admin gets no wider range; the op reverts and changes nothing | `test/fuzz/Bounds.fuzz.t.sol` (`testFuzz_boundsEnforced_*`) |
 | Batch hides one bad call among good ones | the batch reverts atomically; nothing applied | `test_batch_oneOutOfRange_revertsAtomically` |
-| Guardian levers used to raise risk | hook: guardian only tightens (pre-D5); after D5 the Guardian contract relaxes only by its provenance rules (F1/F3); GUARDIAN_ROLE is held by the Guardian contract alone | Roles.t.sol `test_hook_guardianTightens`, `testFuzz_hook_riskLevers_rejectOthers`; F3 tests |
+| Guardian levers used to raise risk | hook (D5, H-a): the Guardian contract tightens and relaxes; it relaxes only by its provenance rules (F1/F3); GUARDIAN_ROLE is held by the Guardian contract alone | Roles.t.sol `test_hook_guardianTightens`, `test_hook_guardianRelaxes_postD5`, `testFuzz_hook_guardianMultiplier_postD5`, `testFuzz_hook_riskLevers_rejectOthers`; Guardian.hook.t.sol; F3 tests |
 | One-time setup calls repeated after handover | `registerStrategyManager` once; `bind` once | Roles.t.sol `test_onceOnlyAdminCalls` |
 | **Pointer setters with any non-zero address** (`CuratedHook.setOracle`, `setTrigger`, `setRiskEngine`) | **only the delay** (no interface/sanity check). Fail-open SafeCall bounds a bad callee's effect on swaps (base fee), but a malicious oracle/trigger can still price every swap within the fee clamp, and a malicious RiskEngine sees every swap | flagged for the owner / lane D (not changed in F2) |
 
@@ -92,8 +92,8 @@ unless noted.
 | RiskEngine | `setHedgeBand` | [0.5e18, 1e18] | yes |
 | | `setOracleAlertAge` | 0 < a < hook `maxOracleAge` | yes |
 | CuratedHook | `setMaxMultiplier` (timelock) | [1e18, 2e18] | yes |
-| | `setConfig` | minFee ≤ baseFee ≤ maxFee ≤ 1e6; k ∈ [1e18, 2e18]; alertAge < maxOracleAge | yes, within values D5 keeps valid |
-| | `setConfig` gas caps (Σ ≤ 96k, integrator margin ≤ 120k), `maxOracleAge` ≤ 900 s, `maxPoolOracleDeviationBps` | **D5, in progress** | **no: add after D5** |
+| | `setConfig` | baseFee == deployed (immutable, D5); minFee ≤ baseFee ≤ maxFee ≤ 1e6; k ∈ [1e18, 2e18]; alertAge < maxOracleAge | yes (`testFuzz_boundsEnforced_hook_setConfig`, `test_regression_setConfig_baseFeeImmutable_20261203`) |
+| | `setConfig` gas caps (each in [1, 2^24), integrator margin ≤ 120k), `maxOracleAge` ≤ 900 s, `maxPoolOracleDeviationBps` ≤ 10,000 | D5 | yes (F2b: `testFuzz_boundsEnforced_hook_setConfig_gasCaps`, `_maxOracleAge`, `_deviation`) |
 | | `setOracle` / `setTrigger` / `setRiskEngine` | non-zero only | access only (§3 last row) |
 | StrategyManager, CuratedVault, HedgeReporter | all setters (incl. **`maxQueueDelay` ≤ 24 h**, §2 rule 1) | E, not built | E reuses `TimelockOps` + the `_check` pattern |
 | CuratedTimelock | `updateDelay` | [48 h, 14 d] | yes (CuratedTimelock.t.sol, both edges and just beyond) |

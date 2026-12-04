@@ -16,8 +16,8 @@ import {CuratedHookFixtures} from "../utils/CuratedHookFixtures.sol";
 import {RoleMatrix} from "../utils/RoleMatrix.sol";
 
 /// @notice F3: the Guardian against the real CuratedHook (strategy and vault still mocks). Tightening works on main.
-///         Relaxing through the Guardian needs D5's guardian relax branch (H-a): those tests are tagged post-D5 and
-///         skipped until D5 merges (F2b follow-up removes the skips).
+///         Relaxing through the Guardian uses D5's guardian relax branch (H-a); the post-D5 tests were un-skipped in
+///         F2b.
 contract GuardianHookTest is CuratedHookFixtures, RoleMatrix {
     bytes32 internal constant R = "hook";
 
@@ -81,9 +81,8 @@ contract GuardianHookTest is CuratedHookFixtures, RoleMatrix {
     }
 
     /// @notice post-D5: the multisig clears a monitor-set OFF and REDUCED through the Guardian; the hook is unpaused
-    ///         and its cap restored. SKIPPED until D5 (H-a) merges.
+    ///         and its cap restored.
     function test_hook_relax_postD5() public {
-        vm.skip(true);
         vm.prank(monitorBot);
         g.tightenSurcharge(SURCHARGE_MODE_OFF, R);
         vm.prank(multisig);
@@ -93,9 +92,8 @@ contract GuardianHookTest is CuratedHookFixtures, RoleMatrix {
         assertEq(g.surchargeMode(), SURCHARGE_MODE_NORMAL);
     }
 
-    /// @notice post-D5: a timelock-initiated relax through the Guardian also reaches the hook. SKIPPED until D5.
+    /// @notice post-D5: a timelock-initiated relax through the Guardian also reaches the hook.
     function test_hook_timelockRelaxThroughGuardian_postD5() public {
-        vm.skip(true);
         vm.prank(multisig);
         g.tightenSurcharge(SURCHARGE_MODE_REDUCED, R);
         vm.prank(timelock);
