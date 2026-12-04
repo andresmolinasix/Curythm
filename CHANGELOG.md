@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### H2 — Forge replay harness
+- H2: Forge replay harness in `replay/forge/` (replay profile only). It replays H1 events against the real hooked pool: PriceOracle with 2-of-3 signed pushes, TimeWindowTrigger by default (CompositeTrigger with Gap off as an option, an opted-in δ labelled exploratory), RiskEngine and CuratedHook. The pool runs anchored (default) or free-running. It writes per-swap results and a run summary to `replay/out/results/<run>/`. Also: the exporter's `chunk` command, `replay/ci_replay.sh [latency]`, and the 2026-09-22 day fixture.
+
 ### F2 — timelock (src/CuratedTimelock.sol, design/timelock.md)
 - **F2 timelock**:
   - `src/CuratedTimelock.sol`: OpenZeppelin `TimelockController`.
